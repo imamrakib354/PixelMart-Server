@@ -5,6 +5,7 @@ import express, {
   type Response,
 } from "express";
 import cors from "cors";
+import routes from "./routes/index.ts";
 
 const app: Express = express();
 
@@ -21,5 +22,8 @@ app.use(express.urlencoded({ extended: true }));
 app.get("/", (req: Request, res: Response) => {
   res.send("PixelMart API is running");
 });
+
+// All feature routes live under the API base path.
+app.use("/api/v1", routes);
 
 export default app;

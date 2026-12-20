@@ -1,0 +1,23 @@
+import { db } from "../../config/db.ts";
+
+export interface SellerApplication {
+  userId: string;
+  applicantName: string;
+  applicantEmail: string;
+  storeName: string;
+  storeDescription: string;
+  contactEmail: string;
+  contactPhone: string;
+  portfolioUrl?: string;
+  status: "pending" | "approved" | "rejected";
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export const sellerApplicationCollection =
+  db.collection<SellerApplication>("sellerApplications");
+
+// One application per user (current single-application flow). Run once at startup.
+export async function ensureSellerIndexes() {
+  await sellerApplicationCollection.createIndex({ userId: 1 }, { unique: true });
+}
