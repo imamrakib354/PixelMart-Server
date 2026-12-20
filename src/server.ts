@@ -1,11 +1,18 @@
-import express, { type Express, type Request, type Response } from 'express';
+import "dotenv/config";
+import app from "./app.ts";
+import { connectToMongoDB } from "./config/db.ts";
 
-const app: Express = express();
+const port = Number(process.env.PORT ?? 5000);
 
-app.get('/', (req: Request, res: Response) => {
-    res.send("server is running");
+async function startServer() {
+  await connectToMongoDB();
+
+  app.listen(port, () => {
+    console.log(`PixelMart API listening on http://localhost:${port}`);
+  });
+}
+
+startServer().catch((error) => {
+  console.error("Failed to start server:", error);
+  process.exitCode = 1;
 });
-
-app.listen(5000, () => {
-    console.log("server is running on port 5000");
-})
