@@ -1,28 +1,57 @@
 import { randomUUID } from "node:crypto";
-import type { ObjectId } from "mongodb";
+import { ObjectId, type Filter } from "mongodb";
 import { productBucket, supabase } from "../../config/supabase.ts";
 import { categoryCollection } from "../category/category.model.ts";
-import { productCollection, type Product } from "./product.model.ts";
+import { userCollection } from "../user/user.model.ts";
+import { productCollection, type Product, type ProductFileType } from "./product.model.ts";
 
-export const MAX_ZIP_BYTES = 50 * 1024 * 1024;
-// Browsers report ZIPs as zip, x-zip-compressed, octet-stream or an empty type.
-const ZIP_MIME_TYPES = [
-  "application/zip",
-  "application/x-zip-compressed",
-  "application/x-zip",
-  "application/octet-stream",
-  "",
-];
+export const MAX_FILE_BYTES = 50 * 1024 * 1024;
+export const PRODUCT_FILE_TYPES: ProductFileType[] = ["zip", "pdf", "fig", "psd", "pptx"];
 
-export function isZipMimeType(mimeType: string) {
-  return ZIP_MIME_TYPES.includes(mimeType.toLowerCase());
+// For each file type: the content type we store it with, and the types browsers may report.
+// Browsers often report an empty type or application/octet-stream, so those are always accepted;
+// the real check is the file signature after upload (see matchesFileFormat).
+const fileRules: Record<ProductFileType, { contentType: string; browserTypes: string[] }> = {
+  zip: {
+    contentType: "application/zip",
+    browserTypes: ["application/zip", "application/x-zip-compressed", "application/x-zip"],
+  },
+  pdf: { contentType: "application/pdf", browserTypes: ["application/pdf"] },
+  fig: { contentType: "application/octet-stream", browserTypes: [] },
+  psd: {
+    contentType: "image/vnd.adobe.photoshop",
+    browserTypes: [
+      "image/vnd.adobe.photoshop",
+      "application/x-photoshop",
+      "application/photoshop",
+      "image/x-photoshop",
+      "image/psd",
+      "application/psd",
+    ],
+  },
+  pptx: {
+    contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    browserTypes: ["application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  },
+};
+
+/** "Book.PDF" -> "pdf"; null when the extension is not one we accept. */
+export function fileTypeFromName(fileName: string): ProductFileType | null {
+  const extension = fileName.toLowerCase().split(".").pop() ?? "";
+  return PRODUCT_FILE_TYPES.find((type) => type === extension) ?? null;
+}
+
+export function isAllowedBrowserType(fileType: ProductFileType, mimeType: string) {
+  const type = mimeType.toLowerCase();
+  return type === "" || type === "application/octet-stream" || fileRules[fileType].browserTypes.includes(type);
 }
 
 type ServiceError = { status: number; message: string };
 
-// Creates a one-time signed upload permission for a new private ZIP path.
-export async function createUploadUrl(sellerId: string) {
-  const storageKey = `products/${sellerId}/${randomUUID()}.zip`;
+// Creates a one-time signed upload permission for a new private file path. The browser must
+// upload with the returned content type (the bucket only accepts the five product types).
+export async function createUploadUrl(sellerId: string, fileType: ProductFileType) {
+  const storageKey = `products/${sellerId}/${randomUUID()}.${fileType}`;
   const { data, error } = await supabase.storage
     .from(productBucket)
     .createSignedUploadUrl(storageKey, { upsert: false });
@@ -31,7 +60,60 @@ export async function createUploadUrl(sellerId: string) {
     console.error("Supabase signed upload URL failed:", error?.message);
     return { status: 502, message: "Could not prepare the file upload." } as ServiceError;
   }
-  return { storageKey, token: data.token };
+  return { storageKey, token: data.token, contentType: fileRules[fileType].contentType };
+}
+
+const HEAD_BYTES = 64 * 1024;
+
+// Reads the first 64 KB of a stored file through a 60-second signed URL that is never sent
+// anywhere. Returns null when the file cannot be read.
+async function readFileStart(storageKey: string) {
+  const { data, error } = await supabase.storage
+    .from(productBucket)
+    .createSignedUrl(storageKey, 60);
+  if (error || !data) return null;
+
+  const response = await fetch(data.signedUrl, {
+    headers: { Range: `bytes=0-${HEAD_BYTES - 1}` },
+  });
+  if (!response.ok || !response.body) return null;
+
+  // Stop reading after 64 KB even if the server ignores the Range header.
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  while (length < HEAD_BYTES) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    length += value.length;
+  }
+  await reader.cancel().catch(() => {});
+  return Buffer.concat(chunks).subarray(0, HEAD_BYTES);
+}
+
+// Checks the file signature ("magic bytes") so a renamed file is not accepted.
+function matchesFileFormat(fileType: ProductFileType, head: Buffer) {
+  const startsWith = (signature: string | number[]) => {
+    const bytes = Buffer.from(signature as string);
+    return head.subarray(0, bytes.length).equals(bytes);
+  };
+  const isZip = startsWith([0x50, 0x4b, 0x03, 0x04]); // "PK\x03\x04"
+
+  switch (fileType) {
+    case "zip":
+      return isZip;
+    case "pdf":
+      return startsWith("%PDF-");
+    case "psd":
+      return startsWith("8BPS");
+    case "fig":
+      // Older Figma files start with "fig-kiwi"; newer ones are ZIP containers.
+      return startsWith("fig-kiwi") || isZip;
+    case "pptx":
+      // A PowerPoint file is a ZIP whose entries live under "ppt/".
+      return isZip && head.includes("ppt/");
+  }
 }
 
 export type ProductInput = {
@@ -48,14 +130,26 @@ export type ProductInput = {
   fileName: string;
 };
 
+// Removes an uploaded file that failed the checks so it does not stay in the bucket.
+async function removeStoredFile(storageKey: string) {
+  const { error } = await supabase.storage.from(productBucket).remove([storageKey]);
+  if (error) console.error("Could not remove a rejected product file:", error.message);
+}
+
 export async function createProduct(
   sellerId: string,
   input: ProductInput
 ): Promise<{ productId: string } | ServiceError> {
-  // The key must be one this seller was given: products/<sellerId>/<uuid>.zip
-  const keyPattern = new RegExp(`^products/${sellerId}/[0-9a-f-]{36}\\.zip$`);
+  // The key must be one this seller was given: products/<sellerId>/<uuid>.<type>
+  const keyPattern = new RegExp(
+    `^products/${sellerId}/[0-9a-f-]{36}\\.(${PRODUCT_FILE_TYPES.join("|")})$`
+  );
   if (!keyPattern.test(input.storageKey)) {
     return { status: 400, message: "Invalid product file." };
+  }
+  const fileType = fileTypeFromName(input.storageKey)!;
+  if (fileTypeFromName(input.fileName) !== fileType) {
+    return { status: 400, message: "The file name does not match the uploaded file." };
   }
 
   const category = await categoryCollection.findOne({
@@ -70,7 +164,7 @@ export async function createProduct(
     return { status: 409, message: "This file was already submitted." };
   }
 
-  // Check the real stored object instead of trusting the browser.
+  // Check the real stored object instead of trusting the browser: size, then contents.
   const { data: info, error } = await supabase.storage
     .from(productBucket)
     .info(input.storageKey);
@@ -78,11 +172,20 @@ export async function createProduct(
     return { status: 422, message: "The product file was not uploaded." };
   }
   const fileSize = info.size ?? 0;
-  if (fileSize <= 0 || fileSize > MAX_ZIP_BYTES) {
+  if (fileSize <= 0 || fileSize > MAX_FILE_BYTES) {
+    await removeStoredFile(input.storageKey);
     return { status: 422, message: "The product file must be between 1 byte and 50 MB." };
   }
-  if (!isZipMimeType(info.contentType ?? "")) {
-    return { status: 422, message: "The product file must be a ZIP archive." };
+  const head = await readFileStart(input.storageKey);
+  if (!head) {
+    return { status: 502, message: "Could not check the uploaded file. Please try again." };
+  }
+  if (!matchesFileFormat(fileType, head)) {
+    await removeStoredFile(input.storageKey);
+    return {
+      status: 422,
+      message: `The file is not a real ${fileType.toUpperCase()} file. Choose the original file and try again.`,
+    };
   }
 
   const now = new Date();
@@ -100,7 +203,7 @@ export async function createProduct(
     tags: input.tags,
     storageKey: input.storageKey,
     fileName: input.fileName,
-    fileType: "zip",
+    fileType,
     fileSize,
     status: "pending",
     totalSales: 0,
@@ -142,6 +245,7 @@ export async function findSellerProducts(sellerId: string) {
     thumbnailUrl: product.thumbnailUrl,
     pricePaisa: product.pricePaisa,
     discountPricePaisa: product.discountPricePaisa ?? null,
+    fileType: product.fileType,
     status: product.status,
     rejectionReason: product.rejectionReason ?? null,
     archiveReason: product.archiveReason ?? null,
@@ -149,4 +253,171 @@ export async function findSellerProducts(sellerId: string) {
     createdAt: product.createdAt,
     updatedAt: product.updatedAt,
   }));
+}
+
+// ---- Public product listing (GET /products) ----
+
+// Every sort ends with _id so pages never repeat or skip a product.
+const publicSorts = {
+  newest: { createdAt: -1, _id: -1 },
+  "price-asc": { effectivePricePaisa: 1, _id: 1 },
+  "price-desc": { effectivePricePaisa: -1, _id: -1 },
+  "best-selling": { totalSales: -1, _id: -1 },
+} as const;
+
+export type PublicProductSort = keyof typeof publicSorts;
+export const PUBLIC_SORTS = Object.keys(publicSorts) as PublicProductSort[];
+
+// Makes user input safe to use inside a regular expression.
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// What the buyer pays: the discount price when it is set and lower than the regular price.
+const effectivePrice = {
+  $cond: [
+    {
+      $and: [
+        { $gt: ["$discountPricePaisa", 0] },
+        { $lt: ["$discountPricePaisa", "$pricePaisa"] },
+      ],
+    },
+    "$discountPricePaisa",
+    "$pricePaisa",
+  ],
+};
+
+type PublicProductRow = Pick<
+  Product,
+  | "name"
+  | "thumbnailUrl"
+  | "categoryId"
+  | "sellerId"
+  | "pricePaisa"
+  | "fileType"
+  | "averageRating"
+  | "totalReviews"
+  | "createdAt"
+> & { _id: ObjectId; effectivePricePaisa: number };
+
+export async function findPublicProducts(query: {
+  search: string;
+  category: string;
+  minPricePaisa?: number;
+  maxPricePaisa?: number;
+  rating?: number;
+  fileType?: ProductFileType;
+  sort: PublicProductSort;
+  page: number;
+  limit: number;
+}) {
+  // Public users only ever see approved products.
+  const filter: Filter<Product> = { status: "approved" };
+
+  if (query.search) {
+    const pattern = new RegExp(escapeRegex(query.search), "i");
+    // Seller names live in the user collection: find matching sellers first (one query).
+    const sellers = await userCollection
+      .find({ name: pattern, role: "seller" }, { projection: { _id: 1 } })
+      .limit(500)
+      .toArray();
+    filter.$or = [
+      { name: pattern },
+      { shortDescription: pattern },
+      { fullDescription: pattern },
+      { tags: pattern },
+      { sellerId: { $in: sellers.map((seller) => seller._id.toString()) } },
+    ];
+  }
+  if (query.category) {
+    const category = await categoryCollection.findOne({ slug: query.category, isActive: true });
+    // An unknown category matches nothing.
+    filter.categoryId = { $in: category ? [category._id] : [] };
+  }
+  if (query.rating) filter.averageRating = { $gte: query.rating };
+  if (query.fileType) filter.fileType = query.fileType;
+
+  const price: Record<string, number> = {};
+  if (query.minPricePaisa !== undefined) price.$gte = query.minPricePaisa;
+  if (query.maxPricePaisa !== undefined) price.$lte = query.maxPricePaisa;
+
+  // Filter, compute the effective price, sort and page in MongoDB; the total comes from the same query.
+  const [result] = await productCollection
+    .aggregate<{ products: PublicProductRow[]; total: { count: number }[] }>([
+      { $match: filter },
+      { $addFields: { effectivePricePaisa: effectivePrice } },
+      ...(Object.keys(price).length ? [{ $match: { effectivePricePaisa: price } }] : []),
+      {
+        $facet: {
+          products: [
+            { $sort: publicSorts[query.sort] },
+            { $skip: (query.page - 1) * query.limit },
+            { $limit: query.limit },
+            {
+              // Public fields only: no storageKey, file name, reasons or seller details.
+              $project: {
+                name: 1,
+                thumbnailUrl: 1,
+                categoryId: 1,
+                sellerId: 1,
+                pricePaisa: 1,
+                effectivePricePaisa: 1,
+                fileType: 1,
+                averageRating: 1,
+                totalReviews: 1,
+                createdAt: 1,
+              },
+            },
+          ],
+          total: [{ $count: "count" }],
+        },
+      },
+    ])
+    .toArray();
+
+  const rows = result?.products ?? [];
+  const total = result?.total[0]?.count ?? 0;
+
+  // Seller names/photos and category names: one query each for the whole page.
+  const sellerIds = [...new Set(rows.map((row) => row.sellerId))]
+    .filter((id) => ObjectId.isValid(id))
+    .map((id) => new ObjectId(id));
+  const [sellers, categories] = await Promise.all([
+    userCollection
+      .find({ _id: { $in: sellerIds } }, { projection: { name: 1, image: 1 } })
+      .toArray(),
+    categoryCollection.find({ _id: { $in: rows.map((row) => row.categoryId) } }).toArray(),
+  ]);
+  const sellerById = new Map(sellers.map((seller) => [seller._id.toString(), seller]));
+  const categoryById = new Map(categories.map((category) => [category._id.toString(), category]));
+
+  const products = rows.map((row) => {
+    const seller = sellerById.get(row.sellerId);
+    const category = categoryById.get(row.categoryId.toString());
+    return {
+      id: row._id.toString(),
+      name: row.name,
+      thumbnailUrl: row.thumbnailUrl,
+      category: {
+        name: category?.name ?? "Uncategorised",
+        slug: category?.slug ?? "",
+      },
+      seller: { name: seller?.name ?? "PixelMart seller", image: seller?.image ?? null },
+      pricePaisa: row.pricePaisa,
+      // Only a real discount is returned; otherwise null.
+      discountPricePaisa: row.effectivePricePaisa < row.pricePaisa ? row.effectivePricePaisa : null,
+      fileType: row.fileType,
+      averageRating: row.averageRating,
+      totalReviews: row.totalReviews,
+      createdAt: row.createdAt,
+    };
+  });
+
+  return {
+    products,
+    total,
+    page: query.page,
+    limit: query.limit,
+    totalPages: Math.max(1, Math.ceil(total / query.limit)),
+  };
 }

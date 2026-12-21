@@ -1,12 +1,18 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
+import type { ProductFileType } from "./product.model.ts";
 import {
   createProduct,
   createUploadUrl,
+  fileTypeFromName,
+  findPublicProducts,
   findSellerProducts,
-  isZipMimeType,
-  MAX_ZIP_BYTES,
+  isAllowedBrowserType,
+  MAX_FILE_BYTES,
+  PRODUCT_FILE_TYPES,
+  PUBLIC_SORTS,
   type ProductInput,
+  type PublicProductSort,
 } from "./product.service.ts";
 
 function text(value: unknown) {
@@ -31,20 +37,26 @@ export async function getUploadUrl(req: Request, res: Response) {
     const fileSize = Number(data.fileSize);
     const mimeType = typeof data.mimeType === "string" ? data.mimeType : "";
 
-    if (!fileName.toLowerCase().endsWith(".zip")) {
-      return res.status(400).json({ message: "The product file must be a .zip file." });
+    // The extension decides the type; the contents are checked again after the upload.
+    const fileType = fileTypeFromName(fileName);
+    if (!fileType) {
+      return res
+        .status(400)
+        .json({ message: "The product file must be a ZIP, PDF, FIG, PSD or PPTX file." });
     }
     if (!Number.isFinite(fileSize) || fileSize <= 0) {
       return res.status(400).json({ message: "The product file is empty." });
     }
-    if (fileSize > MAX_ZIP_BYTES) {
+    if (fileSize > MAX_FILE_BYTES) {
       return res.status(400).json({ message: "The product file must be 50 MB or smaller." });
     }
-    if (!isZipMimeType(mimeType)) {
-      return res.status(400).json({ message: "The product file must be a ZIP archive." });
+    if (!isAllowedBrowserType(fileType, mimeType)) {
+      return res
+        .status(400)
+        .json({ message: `The file type does not match a .${fileType} file.` });
     }
 
-    const result = await createUploadUrl(sellerId);
+    const result = await createUploadUrl(sellerId, fileType);
     if ("message" in result) {
       return res.status(result.status).json({ message: result.message });
     }
@@ -153,5 +165,93 @@ export async function getMyProducts(req: Request, res: Response) {
   } catch (error) {
     console.error("Failed to load seller products:", error);
     return res.status(500).json({ message: "Could not load your products." });
+  }
+}
+
+// ---- GET /products (public: no login) ----
+
+const MAX_PUBLIC_LIMIT = 48;
+const MAX_PRICE_BDT = 100_000;
+
+// Empty -> undefined; a whole number in [min, max] -> the number; anything else -> null (invalid).
+function readWholeNumber(value: unknown, min: number, max: number) {
+  const raw = text(value);
+  if (!raw) return undefined;
+  const number = Number(raw);
+  return Number.isInteger(number) && number >= min && number <= max ? number : null;
+}
+
+// Price in BDT from the URL -> integer paisa. Empty -> undefined; invalid -> null.
+function readPricePaisa(value: unknown) {
+  const raw = text(value);
+  if (!raw) return undefined;
+  const bdt = Number(raw);
+  if (!Number.isFinite(bdt) || bdt < 0 || bdt > MAX_PRICE_BDT) return null;
+  return Math.round(bdt * 100);
+}
+
+export async function getProducts(req: Request, res: Response) {
+  try {
+    const query = req.query;
+    const search = text(query.search).slice(0, 100);
+    const category = text(query.category).toLowerCase();
+    const fileTypeText = text(query.fileType).toLowerCase();
+    const sortText = text(query.sort) || "newest";
+    const ratingText = text(query.rating);
+    const rating = ratingText ? Number(ratingText) : undefined;
+    const minPricePaisa = readPricePaisa(query.minPrice);
+    const maxPricePaisa = readPricePaisa(query.maxPrice);
+    const page = readWholeNumber(query.page, 1, 10_000);
+    const limit = readWholeNumber(query.limit, 1, MAX_PUBLIC_LIMIT);
+
+    if (category && !/^[a-z0-9-]{1,60}$/.test(category)) {
+      return res.status(400).json({ message: "Invalid category." });
+    }
+    if (minPricePaisa === null || maxPricePaisa === null) {
+      return res
+        .status(400)
+        .json({ message: `Prices must be numbers from 0 to ${MAX_PRICE_BDT.toLocaleString("en-US")} BDT.` });
+    }
+    if (
+      minPricePaisa !== undefined &&
+      maxPricePaisa !== undefined &&
+      minPricePaisa > maxPricePaisa
+    ) {
+      return res
+        .status(400)
+        .json({ message: "The minimum price must not be higher than the maximum price." });
+    }
+    if (rating !== undefined && !(Number.isFinite(rating) && rating >= 0 && rating <= 5)) {
+      return res.status(400).json({ message: "Rating must be a number from 0 to 5." });
+    }
+    if (fileTypeText && !PRODUCT_FILE_TYPES.includes(fileTypeText as ProductFileType)) {
+      return res.status(400).json({ message: "File type must be zip, pdf, fig, psd or pptx." });
+    }
+    if (!PUBLIC_SORTS.includes(sortText as PublicProductSort)) {
+      return res
+        .status(400)
+        .json({ message: "Sort must be newest, price-asc, price-desc or best-selling." });
+    }
+    if (page === null || limit === null) {
+      return res
+        .status(400)
+        .json({ message: `Page must be a whole number from 1, and limit from 1 to ${MAX_PUBLIC_LIMIT}.` });
+    }
+
+    const result = await findPublicProducts({
+      search,
+      category,
+      minPricePaisa,
+      maxPricePaisa,
+      rating: rating || undefined,
+      fileType: (fileTypeText || undefined) as ProductFileType | undefined,
+      sort: sortText as PublicProductSort,
+      page: page ?? 1,
+      limit: limit ?? 9,
+    });
+    return res.json(result);
+  } catch (error) {
+    console.error("Failed to load public products:", error);
+    return res.status(500).json({ message: "Could not load products." });
   }
 }
