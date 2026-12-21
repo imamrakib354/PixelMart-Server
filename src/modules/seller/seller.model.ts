@@ -10,6 +10,10 @@ export interface SellerApplication {
   contactPhone: string;
   portfolioUrl?: string;
   status: "pending" | "approved" | "rejected";
+  // Set by an admin when the application is reviewed.
+  rejectionReason?: string;
+  reviewedAt?: Date;
+  reviewedBy?: string;
   createdAt: Date;
   updatedAt: Date;
 }

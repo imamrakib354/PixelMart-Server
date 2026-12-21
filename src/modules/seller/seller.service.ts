@@ -52,5 +52,9 @@ export async function createSellerApplication(
 }
 
 export async function getMySellerApplication(userId: string) {
-  return sellerApplicationCollection.findOne({ userId }, { projection: { _id: 0 } });
+  // reviewedBy (the admin's id) stays private.
+  return sellerApplicationCollection.findOne(
+    { userId },
+    { projection: { _id: 0, reviewedBy: 0 } }
+  );
 }

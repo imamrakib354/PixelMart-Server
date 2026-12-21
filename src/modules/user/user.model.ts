@@ -10,6 +10,7 @@ export interface UserDocument {
   role?: "buyer" | "seller" | "admin";
   banned?: boolean;
   createdAt: Date;
+  updatedAt?: Date;
 }
 
 // The safe user attached to req.user after the JWT is verified.
