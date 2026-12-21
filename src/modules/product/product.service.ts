@@ -121,3 +121,32 @@ export async function createProduct(
     throw err;
   }
 }
+
+// The signed-in seller's own products, newest first, with the admin's decision and reason.
+// The private storageKey is left out.
+export async function findSellerProducts(sellerId: string) {
+  const products = await productCollection
+    .find({ sellerId }, { projection: { storageKey: 0 } })
+    .sort({ createdAt: -1, _id: -1 })
+    .toArray();
+
+  const categories = await categoryCollection
+    .find({ _id: { $in: products.map((product) => product.categoryId) } })
+    .toArray();
+  const categoryName = new Map(categories.map((category) => [category._id.toString(), category.name]));
+
+  return products.map((product) => ({
+    id: product._id.toString(),
+    name: product.name,
+    categoryName: categoryName.get(product.categoryId.toString()) ?? "Unknown category",
+    thumbnailUrl: product.thumbnailUrl,
+    pricePaisa: product.pricePaisa,
+    discountPricePaisa: product.discountPricePaisa ?? null,
+    status: product.status,
+    rejectionReason: product.rejectionReason ?? null,
+    archiveReason: product.archiveReason ?? null,
+    totalSales: product.totalSales,
+    createdAt: product.createdAt,
+    updatedAt: product.updatedAt,
+  }));
+}

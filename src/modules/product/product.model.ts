@@ -24,7 +24,10 @@ export interface Product {
   /** Size in bytes, read from Supabase (not trusted from the browser). */
   fileSize: number;
   status: ProductStatus;
+  /** Written by an admin when rejecting; removed when the product is approved or archived. */
   rejectionReason?: string;
+  /** Written by an admin when archiving; removed when the product is approved or rejected. */
+  archiveReason?: string;
   totalSales: number;
   averageRating: number;
   totalReviews: number;
@@ -34,7 +37,10 @@ export interface Product {
 
 export const productCollection = db.collection<Product>("products");
 
-// Run once at startup: one product per stored file.
+// Run once at startup: one product per stored file, plus indexes for the admin status tabs
+// and the seller's own product list.
 export async function ensureProductIndexes() {
   await productCollection.createIndex({ storageKey: 1 }, { unique: true });
+  await productCollection.createIndex({ status: 1, createdAt: -1 });
+  await productCollection.createIndex({ sellerId: 1, createdAt: -1 });
 }

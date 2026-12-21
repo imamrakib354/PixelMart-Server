@@ -3,8 +3,12 @@ import { verifyToken } from "../../middleware/auth.middleware.ts";
 import { verifyAdmin } from "../../middleware/roles.middleware.ts";
 import {
   changeUserRole,
+  getAdminProduct,
+  getAdminProducts,
   getAllUsers,
   getSellerApplications,
+  removeProduct,
+  updateProductStatus,
   updateSellerApplicationStatus,
   updateUserStatus,
 } from "./admin.controller.ts";
@@ -20,5 +24,10 @@ router.patch("/users/:id/status", updateUserStatus);
 
 router.get("/sellers", getSellerApplications);
 router.patch("/sellers/:id/status", updateSellerApplicationStatus);
+
+router.get("/products", getAdminProducts);
+router.get("/products/:id", getAdminProduct);
+router.patch("/products/:id/status", updateProductStatus);
+router.delete("/products/:id", removeProduct);
 
 export default router;

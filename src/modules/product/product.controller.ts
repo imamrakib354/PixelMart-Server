@@ -3,6 +3,7 @@ import { ObjectId } from "mongodb";
 import {
   createProduct,
   createUploadUrl,
+  findSellerProducts,
   isZipMimeType,
   MAX_ZIP_BYTES,
   type ProductInput,
@@ -141,5 +142,16 @@ export async function addProduct(req: Request, res: Response) {
   } catch (error) {
     console.error("Failed to create product:", error);
     return res.status(500).json({ message: "Could not submit the product." });
+  }
+}
+
+// GET /products/mine: only the signed-in seller's products (ownership comes from the token).
+export async function getMyProducts(req: Request, res: Response) {
+  try {
+    const products = await findSellerProducts(req.user!.id);
+    return res.json({ products });
+  } catch (error) {
+    console.error("Failed to load seller products:", error);
+    return res.status(500).json({ message: "Could not load your products." });
   }
 }
