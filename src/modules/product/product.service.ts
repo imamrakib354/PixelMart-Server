@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ObjectId } from "mongodb";
-import { db } from "../../config/db.ts";
+import type { ObjectId } from "mongodb";
 import { productBucket, supabase } from "../../config/supabase.ts";
 import { categoryCollection } from "../category/category.model.ts";
 import { productCollection, type Product } from "./product.model.ts";
@@ -20,16 +19,6 @@ export function isZipMimeType(mimeType: string) {
 }
 
 type ServiceError = { status: number; message: string };
-
-// Role comes from the database, not from the browser or the cached session.
-export async function getUserRole(userId: string) {
-  const users = db.collection<{ role?: string }>("user");
-  const filter = ObjectId.isValid(userId)
-    ? { $or: [{ _id: new ObjectId(userId) as never }, { id: userId } as never] }
-    : ({ id: userId } as never);
-  const user = await users.findOne(filter);
-  return user?.role ?? null;
-}
 
 // Creates a one-time signed upload permission for a new private ZIP path.
 export async function createUploadUrl(sellerId: string) {

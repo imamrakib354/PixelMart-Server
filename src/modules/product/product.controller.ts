@@ -1,10 +1,8 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
-import { getSessionUser } from "../../lib/get-session.ts";
 import {
   createProduct,
   createUploadUrl,
-  getUserRole,
   isZipMimeType,
   MAX_ZIP_BYTES,
   type ProductInput,
@@ -22,26 +20,10 @@ function isHttpsUrl(value: string) {
   }
 }
 
-// Session from the forwarded cookie, then the current role from the database.
-// Returns the seller's id, or sends the error response and returns null.
-async function requireSeller(req: Request, res: Response) {
-  const user = await getSessionUser(req);
-  if (!user) {
-    res.status(401).json({ message: "Please sign in." });
-    return null;
-  }
-  if ((await getUserRole(user.id)) !== "seller") {
-    res.status(403).json({ message: "Only sellers can add products." });
-    return null;
-  }
-  return user.id;
-}
-
 // POST /products/upload-url
 export async function getUploadUrl(req: Request, res: Response) {
   try {
-    const sellerId = await requireSeller(req, res);
-    if (!sellerId) return;
+    const sellerId = req.user!.id;
 
     const data = (req.body ?? {}) as Record<string, unknown>;
     const fileName = text(data.fileName);
@@ -141,8 +123,7 @@ function readProductInput(body: unknown): ProductInput | string {
 // POST /products
 export async function addProduct(req: Request, res: Response) {
   try {
-    const sellerId = await requireSeller(req, res);
-    if (!sellerId) return;
+    const sellerId = req.user!.id;
 
     const input = readProductInput(req.body);
     if (typeof input === "string") {

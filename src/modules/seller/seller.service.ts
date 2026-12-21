@@ -1,4 +1,4 @@
-import type { SessionUser } from "../../lib/get-session.ts";
+import type { AuthUser } from "../user/user.model.ts";
 import {
   sellerApplicationCollection,
   type SellerApplication,
@@ -17,14 +17,9 @@ type CreateResult =
   | { status: number; message: string };
 
 export async function createSellerApplication(
-  user: SessionUser,
+  user: AuthUser,
   input: SellerApplicationInput
 ): Promise<CreateResult> {
-  // Only buyers can apply.
-  if (user.role !== "buyer") {
-    return { status: 403, message: "Only buyer accounts can apply to become a seller." };
-  }
-
   // One application per user.
   const existing = await sellerApplicationCollection.findOne({ userId: user.id });
   if (existing) {

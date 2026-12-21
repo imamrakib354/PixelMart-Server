@@ -1,5 +1,4 @@
 import type { Request, Response } from "express";
-import { getSessionUser } from "../../lib/get-session.ts";
 import {
   createSellerApplication,
   getMySellerApplication,
@@ -58,11 +57,7 @@ function readInput(body: unknown): SellerApplicationInput | string {
 // POST /seller-applications
 export async function createApplication(req: Request, res: Response) {
   try {
-    const user = await getSessionUser(req);
-    if (!user) {
-      return res.status(401).json({ message: "Please sign in to apply." });
-    }
-
+    const user = req.user!;
     const input = readInput(req.body);
     if (typeof input === "string") {
       return res.status(400).json({ message: input });
@@ -82,12 +77,7 @@ export async function createApplication(req: Request, res: Response) {
 // GET /seller-applications/me
 export async function getMyApplication(req: Request, res: Response) {
   try {
-    const user = await getSessionUser(req);
-    if (!user) {
-      return res.status(401).json({ message: "Please sign in." });
-    }
-
-    const application = await getMySellerApplication(user.id);
+    const application = await getMySellerApplication(req.user!.id);
     return res.json({ application });
   } catch (error) {
     console.error("Failed to get seller application:", error);
