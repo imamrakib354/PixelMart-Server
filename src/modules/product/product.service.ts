@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { ObjectId, type Filter } from "mongodb";
 import { productBucket, supabase } from "../../config/supabase.ts";
+import { escapeRegex, pageInfo } from "../../lib/query.ts";
 import { categoryCollection } from "../category/category.model.ts";
 import { userCollection } from "../user/user.model.ts";
-import { productCollection, type Product, type ProductFileType } from "./product.model.ts";
+import {
+  productCollection,
+  type Product,
+  type ProductFileType,
+  type ProductStatus,
+} from "./product.model.ts";
 
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const PRODUCT_FILE_TYPES: ProductFileType[] = ["zip", "pdf", "fig", "psd", "pptx"];
@@ -225,53 +231,19 @@ export async function createProduct(
   }
 }
 
-// The signed-in seller's own products, newest first, with the admin's decision and reason.
-// The private storageKey is left out.
-export async function findSellerProducts(sellerId: string) {
-  const products = await productCollection
-    .find({ sellerId }, { projection: { storageKey: 0 } })
-    .sort({ createdAt: -1, _id: -1 })
-    .toArray();
+// ---- The seller's own products (GET /products/mine) ----
 
-  const categories = await categoryCollection
-    .find({ _id: { $in: products.map((product) => product.categoryId) } })
-    .toArray();
-  const categoryName = new Map(categories.map((category) => [category._id.toString(), category.name]));
-
-  return products.map((product) => ({
-    id: product._id.toString(),
-    name: product.name,
-    categoryName: categoryName.get(product.categoryId.toString()) ?? "Unknown category",
-    thumbnailUrl: product.thumbnailUrl,
-    pricePaisa: product.pricePaisa,
-    discountPricePaisa: product.discountPricePaisa ?? null,
-    fileType: product.fileType,
-    status: product.status,
-    rejectionReason: product.rejectionReason ?? null,
-    archiveReason: product.archiveReason ?? null,
-    totalSales: product.totalSales,
-    createdAt: product.createdAt,
-    updatedAt: product.updatedAt,
-  }));
-}
-
-// ---- Public product listing (GET /products) ----
-
-// Every sort ends with _id so pages never repeat or skip a product.
-const publicSorts = {
+const sellerSorts = {
   newest: { createdAt: -1, _id: -1 },
+  oldest: { createdAt: 1, _id: 1 },
+  sales: { totalSales: -1, _id: -1 },
   "price-asc": { effectivePricePaisa: 1, _id: 1 },
   "price-desc": { effectivePricePaisa: -1, _id: -1 },
-  "best-selling": { totalSales: -1, _id: -1 },
 } as const;
 
-export type PublicProductSort = keyof typeof publicSorts;
-export const PUBLIC_SORTS = Object.keys(publicSorts) as PublicProductSort[];
-
-// Makes user input safe to use inside a regular expression.
-function escapeRegex(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+export type SellerProductSort = keyof typeof sellerSorts;
+export const SELLER_SORTS = Object.keys(sellerSorts) as SellerProductSort[];
+export const PRODUCT_STATUSES: ProductStatus[] = ["pending", "approved", "rejected", "archived"];
 
 // What the buyer pays: the discount price when it is set and lower than the regular price.
 const effectivePrice = {
@@ -287,6 +259,105 @@ const effectivePrice = {
   ],
 };
 
+// One page of the signed-in seller's products with the admin's decision and reason, the counts for
+// the status tabs, and the rejected products. The private storageKey is left out.
+export async function findSellerProducts(
+  sellerId: string,
+  query: {
+    /** Already escaped for a regular expression ("" = no search). */
+    search: string;
+    category: string;
+    status: ProductStatus | "";
+    sort: SellerProductSort;
+    page: number;
+    limit: number;
+  }
+) {
+  const filter: Filter<Product> = { sellerId };
+  if (query.search) filter.name = { $regex: query.search, $options: "i" };
+  if (query.status) filter.status = query.status;
+  if (query.category) {
+    const category = await categoryCollection.findOne({ slug: query.category });
+    // An unknown category matches nothing.
+    filter.categoryId = { $in: category ? [category._id] : [] };
+  }
+
+  const [rows, total, groups, rejected] = await Promise.all([
+    productCollection
+      .aggregate<Product & { _id: ObjectId }>([
+        { $match: filter },
+        { $addFields: { effectivePricePaisa: effectivePrice } },
+        { $sort: sellerSorts[query.sort] },
+        { $skip: (query.page - 1) * query.limit },
+        { $limit: query.limit },
+        { $project: { storageKey: 0 } },
+      ])
+      .toArray(),
+    productCollection.countDocuments(filter),
+    productCollection
+      .aggregate<{ _id: ProductStatus; count: number }>([
+        { $match: { sellerId } },
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+      ])
+      .toArray(),
+    productCollection
+      .find({ sellerId, status: "rejected" }, { projection: { storageKey: 0 } })
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(5)
+      .toArray(),
+  ]);
+
+  const categories = await categoryCollection
+    .find({ _id: { $in: [...rows, ...rejected].map((product) => product.categoryId) } })
+    .toArray();
+  const categoryName = new Map(categories.map((category) => [category._id.toString(), category.name]));
+
+  const sellerProduct = (product: Product & { _id: ObjectId }) => ({
+    id: product._id.toString(),
+    name: product.name,
+    categoryName: categoryName.get(product.categoryId.toString()) ?? "Unknown category",
+    thumbnailUrl: product.thumbnailUrl,
+    pricePaisa: product.pricePaisa,
+    discountPricePaisa: product.discountPricePaisa ?? null,
+    fileType: product.fileType,
+    status: product.status,
+    rejectionReason: product.rejectionReason ?? null,
+    archiveReason: product.archiveReason ?? null,
+    totalSales: product.totalSales,
+    averageRating: product.averageRating,
+    totalReviews: product.totalReviews,
+    createdAt: product.createdAt,
+    updatedAt: product.updatedAt,
+  });
+
+  const counts = { all: 0, pending: 0, approved: 0, rejected: 0, archived: 0 };
+  for (const group of groups) {
+    counts[group._id] = group.count;
+    counts.all += group.count;
+  }
+
+  return {
+    products: rows.map(sellerProduct),
+    rejected: rejected.map(sellerProduct),
+    counts,
+    pagination: pageInfo({ page: query.page, limit: query.limit }, total),
+  };
+}
+
+// ---- Public product listing (GET /products) ----
+
+// Every sort ends with _id so pages never repeat or skip a product.
+const publicSorts = {
+  newest: { createdAt: -1, _id: -1 },
+  "price-asc": { effectivePricePaisa: 1, _id: 1 },
+  "price-desc": { effectivePricePaisa: -1, _id: -1 },
+  "best-selling": { totalSales: -1, _id: -1 },
+  "top-rated": { averageRating: -1, totalReviews: -1, _id: -1 },
+} as const;
+
+export type PublicProductSort = keyof typeof publicSorts;
+export const PUBLIC_SORTS = Object.keys(publicSorts) as PublicProductSort[];
+
 type PublicProductRow = Pick<
   Product,
   | "name"
@@ -295,6 +366,7 @@ type PublicProductRow = Pick<
   | "sellerId"
   | "pricePaisa"
   | "fileType"
+  | "totalSales"
   | "averageRating"
   | "totalReviews"
   | "createdAt"
@@ -363,6 +435,7 @@ export async function findPublicProducts(query: {
                 pricePaisa: 1,
                 effectivePricePaisa: 1,
                 fileType: 1,
+                totalSales: 1,
                 averageRating: 1,
                 totalReviews: 1,
                 createdAt: 1,
@@ -407,6 +480,7 @@ export async function findPublicProducts(query: {
       // Only a real discount is returned; otherwise null.
       discountPricePaisa: row.effectivePricePaisa < row.pricePaisa ? row.effectivePricePaisa : null,
       fileType: row.fileType,
+      totalSales: row.totalSales,
       averageRating: row.averageRating,
       totalReviews: row.totalReviews,
       createdAt: row.createdAt,

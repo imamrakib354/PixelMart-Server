@@ -23,3 +23,8 @@ export interface AuthUser {
 }
 
 export const userCollection = db.collection<UserDocument>("user");
+
+// Run once at startup: the newest-first user list and the monthly registrations chart.
+export async function ensureUserIndexes() {
+  await userCollection.createIndex({ createdAt: -1 });
+}

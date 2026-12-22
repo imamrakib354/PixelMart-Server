@@ -1,7 +1,7 @@
 // The seller's sales and earnings, read from paid orders. Nothing is stored or paid out here.
 // Each order item keeps the price, commission and earnings of the day it was bought, so changing a
 // product later does not change these figures.
-import type { Document } from "mongodb";
+import { ObjectId, type Document } from "mongodb";
 import { dateFilter, pageInfo, type DateRange } from "../../lib/query.ts";
 import { orderCollection } from "../order/order.model.ts";
 
@@ -33,7 +33,12 @@ const NO_SALES: Totals = { items: 0, grossPaisa: 0, commissionPaisa: 0, earnings
 
 // One row per item this seller sold in a paid order. Another seller's items in the same order,
 // and the order's total, never leave this pipeline.
-function soldItems(sellerId: string, range: DateRange = {}): Document[] {
+export function soldItems(
+  sellerId: string,
+  range: DateRange = {},
+  /** Only this product ("" = all of them). */
+  productId = ""
+): Document[] {
   const paidAt = dateFilter(range);
   return [
     {
@@ -44,7 +49,12 @@ function soldItems(sellerId: string, range: DateRange = {}): Document[] {
       },
     },
     { $unwind: "$items" },
-    { $match: { "items.sellerId": sellerId } },
+    {
+      $match: {
+        "items.sellerId": sellerId,
+        ...(productId ? { "items.productId": new ObjectId(productId) } : {}),
+      },
+    },
     {
       $project: {
         _id: 0,
@@ -77,7 +87,7 @@ function sumBy(id: unknown): Document {
   };
 }
 
-async function totalsOf(pipeline: Document[]): Promise<Totals> {
+export async function totalsOf(pipeline: Document[]): Promise<Totals> {
   const [totals] = await orderCollection
     .aggregate<Totals>([...pipeline, sumBy(null), { $project: { _id: 0 } }])
     .toArray();

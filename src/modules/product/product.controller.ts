@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
+import { oneOf, readPaging, readSearch, text } from "../../lib/query.ts";
 import type { ProductFileType } from "./product.model.ts";
 import {
   createProduct,
@@ -11,14 +12,12 @@ import {
   isAllowedBrowserType,
   MAX_FILE_BYTES,
   PRODUCT_FILE_TYPES,
+  PRODUCT_STATUSES,
   PUBLIC_SORTS,
+  SELLER_SORTS,
   type ProductInput,
   type PublicProductSort,
 } from "./product.service.ts";
-
-function text(value: unknown) {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 function isHttpsUrl(value: string) {
   try {
@@ -159,10 +158,17 @@ export async function addProduct(req: Request, res: Response) {
 }
 
 // GET /products/mine: only the signed-in seller's products (ownership comes from the token).
+// ?search=kit&category=ui-kits&status=approved&sort=sales&page=2
 export async function getMyProducts(req: Request, res: Response) {
   try {
-    const products = await findSellerProducts(req.user!.id);
-    return res.json({ products });
+    const result = await findSellerProducts(req.user!.id, {
+      search: readSearch(req.query.search),
+      category: text(req.query.category).toLowerCase(),
+      status: oneOf(req.query.status, PRODUCT_STATUSES),
+      sort: oneOf(req.query.sort, SELLER_SORTS) || "newest",
+      ...readPaging(req.query, 10),
+    });
+    return res.json(result);
   } catch (error) {
     console.error("Failed to load seller products:", error);
     return res.status(500).json({ message: "Could not load your products." });
@@ -231,7 +237,7 @@ export async function getProducts(req: Request, res: Response) {
     if (!PUBLIC_SORTS.includes(sortText as PublicProductSort)) {
       return res
         .status(400)
-        .json({ message: "Sort must be newest, price-asc, price-desc or best-selling." });
+        .json({ message: "Sort must be newest, price-asc, price-desc, best-selling or top-rated." });
     }
     if (page === null || limit === null) {
       return res

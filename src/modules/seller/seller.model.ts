@@ -24,4 +24,6 @@ export const sellerApplicationCollection =
 // One application per user (current single-application flow). Run once at startup.
 export async function ensureSellerIndexes() {
   await sellerApplicationCollection.createIndex({ userId: 1 }, { unique: true });
+  // The status tabs, the pending count and the review queue.
+  await sellerApplicationCollection.createIndex({ status: 1, createdAt: -1 });
 }

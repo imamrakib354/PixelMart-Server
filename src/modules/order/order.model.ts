@@ -54,4 +54,7 @@ export async function ensureOrderIndexes() {
   await orderCollection.createIndex({ buyerId: 1, createdAt: -1 });
   await orderCollection.createIndex({ "items.sellerId": 1, paymentStatus: 1, paidAt: -1 });
   await orderCollection.createIndex({ "items.productId": 1 });
+  // Dashboards: one buyer's paid orders (newest first), and all paid orders by payment date.
+  await orderCollection.createIndex({ buyerId: 1, paymentStatus: 1, paidAt: -1 });
+  await orderCollection.createIndex({ paymentStatus: 1, paidAt: -1 });
 }
