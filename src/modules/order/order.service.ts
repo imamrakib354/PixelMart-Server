@@ -1,7 +1,17 @@
 import { ObjectId } from "mongodb";
+import { pageInfo } from "../../lib/query.ts";
+import { paymentCollection } from "../payment/payment.model.ts";
 import { productCollection, type Product } from "../product/product.model.ts";
 import { userCollection } from "../user/user.model.ts";
-import { orderCollection, type OrderItem } from "./order.model.ts";
+import { orderCollection, type Order, type OrderItem } from "./order.model.ts";
+import {
+  orderFilter,
+  orderIdMatches,
+  orderSort,
+  publicItem,
+  publicPayment,
+  type OrderQuery,
+} from "./order.query.ts";
 
 const MAX_ITEMS = 20;
 
@@ -99,4 +109,87 @@ export async function findPurchaseDate(buyerId: string, productId: string) {
     { projection: { paidAt: 1 } }
   );
   return order?.paidAt ?? null;
+}
+
+/* ---------- My Purchases ---------- */
+
+// What the buyer may see of their own order.
+function buyerOrder(order: Order) {
+  return {
+    id: order._id.toString(),
+    createdAt: order.createdAt,
+    paidAt: order.paidAt ?? null,
+    items: order.items.map(publicItem),
+    subtotalPaisa: order.subtotalPaisa,
+    discountPaisa: order.discountPaisa,
+    totalPaisa: order.totalPaisa,
+    paymentStatus: order.paymentStatus,
+    orderStatus: order.orderStatus,
+  };
+}
+
+// The figures above the list: all of the buyer's orders, not only the filtered page.
+async function buyerStats(buyerId: string) {
+  const paid = { $eq: ["$paymentStatus", "paid"] };
+  const [stats] = await orderCollection
+    .aggregate<{
+      orders: number;
+      productsOwned: number;
+      totalSpentPaisa: number;
+      awaitingPayment: number;
+    }>([
+      { $match: { buyerId } },
+      {
+        $group: {
+          _id: null,
+          orders: { $sum: 1 },
+          productsOwned: { $sum: { $cond: [paid, { $size: "$items" }, 0] } },
+          totalSpentPaisa: { $sum: { $cond: [paid, "$totalPaisa", 0] } },
+          awaitingPayment: { $sum: { $cond: [{ $eq: ["$paymentStatus", "pending"] }, 1, 0] } },
+        },
+      },
+      { $project: { _id: 0 } },
+    ])
+    .toArray();
+  return stats ?? { orders: 0, productsOwned: 0, totalSpentPaisa: 0, awaitingPayment: 0 };
+}
+
+export async function findBuyerOrders(buyerId: string, query: OrderQuery) {
+  const base = query.search
+    ? {
+        buyerId,
+        $or: [
+          orderIdMatches(query.search),
+          { "items.name": { $regex: query.search, $options: "i" } },
+        ],
+      }
+    : { buyerId };
+  const filter = orderFilter(base, query);
+
+  const [orders, total, stats] = await Promise.all([
+    orderCollection
+      .find(filter)
+      .sort(orderSort(query.sort))
+      .skip((query.page - 1) * query.limit)
+      .limit(query.limit)
+      .toArray(),
+    orderCollection.countDocuments(filter),
+    buyerStats(buyerId),
+  ]);
+
+  return {
+    orders: orders.map(buyerOrder),
+    stats,
+    pagination: pageInfo({ page: query.page, limit: query.limit }, total),
+  };
+}
+
+// One order with its transaction. The buyer id is part of the search, so another buyer's order
+// is simply not found.
+export async function findBuyerOrder(buyerId: string, orderId: string) {
+  const order = await orderCollection.findOne({ _id: new ObjectId(orderId), buyerId });
+  if (!order) return null;
+
+  const payment = await paymentCollection.findOne({ orderId: order._id, buyerId });
+  return { ...buyerOrder(order), payment: payment ? publicPayment(payment) : null };
 }

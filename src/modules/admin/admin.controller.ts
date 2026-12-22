@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { ObjectId } from "mongodb";
+import { readDate, readPaging, text } from "../../lib/query.ts";
 import {
   AdminActionError,
   approveSellerApplication,
@@ -20,24 +21,6 @@ const APPLICATION_STATUSES = ["pending", "approved", "rejected"];
 const PRODUCT_STATUSES = ["pending", "approved", "rejected", "archived"];
 const PRODUCT_SORTS = ["newest", "oldest", "price-asc", "price-desc"];
 const MAX_REASON = 500;
-const MAX_LIMIT = 50;
-
-function text(value: unknown) {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-// Reads a positive whole number from the query string, or returns the fallback.
-function positiveNumber(value: unknown, fallback: number) {
-  const number = Number(value);
-  return Number.isInteger(number) && number > 0 ? number : fallback;
-}
-
-function readPaging(query: Request["query"]) {
-  return {
-    page: positiveNumber(query.page, 1),
-    limit: Math.min(positiveNumber(query.limit, 5), MAX_LIMIT),
-  };
-}
 
 // Sends the message of an expected problem (bad id, conflict...) or a generic 500.
 function sendError(res: Response, error: unknown, fallback: string) {
@@ -58,7 +41,7 @@ export async function getAllUsers(req: Request, res: Response) {
       search: text(req.query.search),
       role: ROLES.includes(role) ? role : "all",
       status: status === "active" || status === "blocked" ? status : "all",
-      ...readPaging(req.query),
+      ...readPaging(req.query, 5),
     });
     return res.json(result);
   } catch (error) {
@@ -110,7 +93,7 @@ export async function getSellerApplications(req: Request, res: Response) {
     const status = text(req.query.status);
     const result = await findSellerApplications({
       status: APPLICATION_STATUSES.includes(status) ? status : "pending",
-      ...readPaging(req.query),
+      ...readPaging(req.query, 5),
     });
     return res.json(result);
   } catch (error) {
@@ -149,19 +132,6 @@ export async function updateSellerApplicationStatus(req: Request, res: Response)
 
 /* ---------- Products ---------- */
 
-// Reads a "YYYY-MM-DD" date as a Bangladesh calendar day: its first or its last moment.
-// Returns undefined when empty and null when the value is not a real date.
-function readDate(value: unknown, endOfDay: boolean) {
-  const raw = text(value);
-  if (!raw) return undefined;
-  const isRealDate =
-    /^\d{4}-\d{2}-\d{2}$/.test(raw) &&
-    !Number.isNaN(Date.parse(raw)) &&
-    new Date(raw).toISOString().slice(0, 10) === raw;
-  if (!isRealDate) return null;
-  return new Date(`${raw}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}+06:00`);
-}
-
 // GET /admin/products?search=&category=&status=&dateFrom=&dateTo=&sort=&page=&limit=
 export async function getAdminProducts(req: Request, res: Response) {
   try {
@@ -185,7 +155,7 @@ export async function getAdminProducts(req: Request, res: Response) {
       dateFrom,
       dateTo,
       sort: (PRODUCT_SORTS.includes(sort) ? sort : "newest") as ProductSort,
-      ...readPaging(req.query),
+      ...readPaging(req.query, 5),
     });
     return res.json(result);
   } catch (error) {

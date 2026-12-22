@@ -12,6 +12,12 @@ import {
   updateSellerApplicationStatus,
   updateUserStatus,
 } from "./admin.controller.ts";
+import {
+  getAdminOrder,
+  getAdminOrders,
+  getAdminPayment,
+  getAdminPayments,
+} from "./admin.sales.controller.ts";
 
 const router = Router();
 
@@ -29,5 +35,11 @@ router.get("/products", getAdminProducts);
 router.get("/products/:id", getAdminProduct);
 router.patch("/products/:id/status", updateProductStatus);
 router.delete("/products/:id", removeProduct);
+
+// Monitoring only: there is no route that changes an order or a payment.
+router.get("/orders", getAdminOrders);
+router.get("/orders/:id", getAdminOrder);
+router.get("/payments", getAdminPayments);
+router.get("/payments/:id", getAdminPayment);
 
 export default router;
