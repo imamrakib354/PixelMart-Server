@@ -5,6 +5,7 @@ import {
   createProduct,
   createUploadUrl,
   fileTypeFromName,
+  findPublicProduct,
   findPublicProducts,
   findSellerProducts,
   isAllowedBrowserType,
@@ -253,5 +254,20 @@ export async function getProducts(req: Request, res: Response) {
   } catch (error) {
     console.error("Failed to load public products:", error);
     return res.status(500).json({ message: "Could not load products." });
+  }
+}
+
+// GET /products/:id (public: no login)
+export async function getProduct(req: Request, res: Response) {
+  try {
+    const id = String(req.params.id);
+    const product = /^[0-9a-f]{24}$/i.test(id) ? await findPublicProduct(id) : null;
+    if (!product) {
+      return res.status(404).json({ message: "Product not found." });
+    }
+    return res.json({ product });
+  } catch (error) {
+    console.error("Failed to load the product:", error);
+    return res.status(500).json({ message: "Could not load the product." });
   }
 }

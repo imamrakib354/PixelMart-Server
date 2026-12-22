@@ -5,6 +5,7 @@ import express, {
   type Response,
 } from "express";
 import cors from "cors";
+import { stripeWebhook } from "./modules/payment/payment.controller.ts";
 import routes from "./routes/index.ts";
 
 const app: Express = express();
@@ -14,6 +15,13 @@ app.use(
     origin: new URL(process.env.BETTER_AUTH_URL || "http://localhost:3000")
       .origin,
   })
+);
+
+// Must stay before express.json(): Stripe signs the raw body, so it cannot be parsed first.
+app.post(
+  "/api/v1/payments/stripe/webhook",
+  express.raw({ type: "application/json" }),
+  stripeWebhook
 );
 
 app.use(express.json());

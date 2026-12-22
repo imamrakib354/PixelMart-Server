@@ -421,3 +421,46 @@ export async function findPublicProducts(query: {
     totalPages: Math.max(1, Math.ceil(total / query.limit)),
   };
 }
+
+// ---- Public product details (GET /products/:id) ----
+
+// One approved product with public fields only. Null when it is missing or not approved.
+export async function findPublicProduct(id: string) {
+  const product = await productCollection.findOne({ _id: new ObjectId(id), status: "approved" });
+  if (!product) return null;
+
+  const [seller, category, sellerProducts] = await Promise.all([
+    userCollection.findOne(
+      { _id: new ObjectId(product.sellerId) },
+      { projection: { name: 1, image: 1 } }
+    ),
+    categoryCollection.findOne({ _id: product.categoryId }),
+    productCollection.countDocuments({ sellerId: product.sellerId, status: "approved" }),
+  ]);
+
+  // Listed one by one so the private storageKey and file name can never slip out.
+  return {
+    id: product._id.toString(),
+    name: product.name,
+    category: { name: category?.name ?? "Uncategorised", slug: category?.slug ?? "" },
+    shortDescription: product.shortDescription,
+    fullDescription: product.fullDescription,
+    thumbnailUrl: product.thumbnailUrl,
+    previewImages: product.previewImages,
+    pricePaisa: product.pricePaisa,
+    discountPricePaisa: product.discountPricePaisa ?? null,
+    seller: {
+      id: product.sellerId,
+      name: seller?.name ?? "PixelMart seller",
+      image: seller?.image ?? null,
+      products: sellerProducts,
+    },
+    averageRating: product.averageRating,
+    totalReviews: product.totalReviews,
+    fileType: product.fileType,
+    fileSize: product.fileSize,
+    tags: product.tags,
+    createdAt: product.createdAt,
+    updatedAt: product.updatedAt,
+  };
+}
