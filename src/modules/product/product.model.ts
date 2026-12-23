@@ -48,4 +48,6 @@ export async function ensureProductIndexes() {
   await productCollection.createIndex({ status: 1, createdAt: -1 });
   await productCollection.createIndex({ sellerId: 1, createdAt: -1 });
   await productCollection.createIndex({ status: 1, totalSales: -1 });
+  // The homepage: best rated first, equal ratings by number of sales.
+  await productCollection.createIndex({ status: 1, averageRating: -1, totalSales: -1, _id: -1 });
 }

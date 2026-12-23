@@ -2,6 +2,7 @@ import { Router } from "express";
 import categoryRoutes from "../modules/category/category.routes.ts";
 import dashboardRoutes from "../modules/dashboard/dashboard.routes.ts";
 import downloadRoutes from "../modules/download/download.routes.ts";
+import homeRoutes from "../modules/home/home.routes.ts";
 import orderRoutes from "../modules/order/order.routes.ts";
 import paymentRoutes from "../modules/payment/payment.routes.ts";
 import productRoutes from "../modules/product/product.routes.ts";
@@ -12,6 +13,7 @@ import adminRoutes from "../modules/admin/admin.routes.ts";
 
 const router = Router();
 
+router.use(homeRoutes);
 router.use(sellerRoutes);
 router.use(categoryRoutes);
 router.use(productRoutes);

@@ -22,6 +22,7 @@ Inherits the workspace rules in `../AGENTS.md`. This folder is its own Git repos
 - Error responses are `{ message }` with status 400 (validation), 401 (no session), 403 (wrong role), 409 (duplicate), 422 (rule failure), 500/502. Log server errors with `console.error`; never log secrets or tokens.
 - Index setup lives in each model's `ensure*Indexes()` and is called from `server.ts` at startup. `categories` are seeded with the 8 launch categories when empty.
 - New collections beyond the owner-approved set, Redis, queues, cron or email are out of scope (DEC-041, DEC-050). Do not implement planned-but-unrequested features (refunds, payouts, cart, AI) unless asked. `downloads` (last access per buyer and product) was added with the dashboards.
+- Homepage: `src/modules/home` (public `GET /home`), one aggregation pipeline per section; the ranking rules are in `../docs/project/PROJECT_STATUS.md` §4.12.
 - Dashboard figures: `src/modules/dashboard`, explained in `../docs/dashboard-aggregation.md`. Update that file when a pipeline or index changes.
 
 ## Planned, not built
