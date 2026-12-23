@@ -1,57 +1,22 @@
 import type { Request, Response } from "express";
+import { text } from "../../lib/query.ts";
 import {
   createSellerApplication,
   getMySellerApplication,
   type SellerApplicationInput,
 } from "./seller.service.ts";
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const PHONE_PATTERN = /^\+?[0-9][0-9\s-]{6,18}[0-9]$/;
-
-function text(value: unknown) {
-  return typeof value === "string" ? value.trim() : "";
-}
+import { readStoreDetails } from "./seller.validation.ts";
 
 // Reads only the allowed fields; returns an error message when something is invalid.
 function readInput(body: unknown): SellerApplicationInput | string {
   const data = (body ?? {}) as Record<string, unknown>;
   const storeName = text(data.storeName);
-  const storeDescription = text(data.storeDescription);
-  const contactEmail = text(data.contactEmail);
-  const contactPhone = text(data.contactPhone);
-  const portfolioUrl = text(data.portfolioUrl);
-
   if (storeName.length < 3 || storeName.length > 60) {
     return "Store name must be 3 to 60 characters.";
   }
-  if (storeDescription.length < 20 || storeDescription.length > 500) {
-    return "Store description must be 20 to 500 characters.";
-  }
-  if (!EMAIL_PATTERN.test(contactEmail)) {
-    return "Enter a valid contact email.";
-  }
-  if (!PHONE_PATTERN.test(contactPhone)) {
-    return "Enter a valid contact phone number.";
-  }
-  if (portfolioUrl) {
-    let protocol = "";
-    try {
-      protocol = new URL(portfolioUrl).protocol;
-    } catch {
-      // Invalid URL; handled below.
-    }
-    if (protocol !== "http:" && protocol !== "https:") {
-      return "Portfolio URL must be a valid http or https link.";
-    }
-  }
 
-  return {
-    storeName,
-    storeDescription,
-    contactEmail,
-    contactPhone,
-    ...(portfolioUrl ? { portfolioUrl } : {}),
-  };
+  const details = readStoreDetails(data);
+  return typeof details === "string" ? details : { storeName, ...details };
 }
 
 // POST /seller-applications

@@ -7,6 +7,9 @@ export interface UserDocument {
   name: string;
   email: string;
   image?: string | null;
+  /** Phone and bio are ours: Better Auth does not know them. Sellers use their store details. */
+  phone?: string;
+  bio?: string;
   role?: "buyer" | "seller" | "admin";
   banned?: boolean;
   createdAt: Date;
