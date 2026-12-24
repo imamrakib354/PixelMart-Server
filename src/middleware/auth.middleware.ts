@@ -59,3 +59,10 @@ export async function verifyToken(req: Request, res: Response, next: NextFunctio
     return res.status(500).json({ message: "Could not verify your account" });
   }
 }
+
+// For public routes that also know the signed-in user. Guests continue without req.user; a token
+// that is sent must be valid, so blocked users are refused as everywhere else.
+export async function optionalToken(req: Request, res: Response, next: NextFunction) {
+  if (!req.headers.authorization) return next();
+  return verifyToken(req, res, next);
+}

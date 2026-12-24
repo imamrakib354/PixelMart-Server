@@ -10,7 +10,7 @@ const BEST_RATED = { averageRating: -1, totalSales: -1, _id: -1 } as const;
 
 // The last stages of every product list: join the category and seller, then keep public fields only
 // (never storageKey, the file name or the seller's id). Used after $limit, so few products are joined.
-function publicProduct(extraFields: Document = {}): Document[] {
+export function publicProduct(extraFields: Document = {}): Document[] {
   return [
     { $lookup: { from: "categories", localField: "categoryId", foreignField: "_id", as: "categoryDoc" } },
     // sellerId is text and user._id is an ObjectId, so it is converted before the join.

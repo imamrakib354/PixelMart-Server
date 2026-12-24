@@ -1,0 +1,13 @@
+"$schema" = "https://open-api.netlify.com/netlify.schema.json"
+
+# The whole API is one function: netlify/functions/api.mts. There are no pages to publish, so the
+# publish folder is empty. Environment variables are set in the Netlify dashboard, never here.
+[build]
+  command = "npm run typecheck && mkdir -p public"
+  publish = "public"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+[functions]
+  directory = "netlify/functions"

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ObjectId, type Filter } from "mongodb";
 import { productBucket, supabase } from "../../config/supabase.ts";
 import { escapeRegex, pageInfo } from "../../lib/query.ts";
-import { categoryCollection } from "../category/category.model.ts";
+import { categoryCollection, type Category } from "../category/category.model.ts";
 import { userCollection } from "../user/user.model.ts";
 import {
   productCollection,
@@ -246,7 +246,7 @@ export const SELLER_SORTS = Object.keys(sellerSorts) as SellerProductSort[];
 export const PRODUCT_STATUSES: ProductStatus[] = ["pending", "approved", "rejected", "archived"];
 
 // What the buyer pays: the discount price when it is set and lower than the regular price.
-const effectivePrice = {
+export const effectivePrice = {
   $cond: [
     {
       $and: [
@@ -372,6 +372,21 @@ type PublicProductRow = Pick<
   | "createdAt"
 > & { _id: ObjectId; effectivePricePaisa: number };
 
+// Public fields only: no storageKey, file name, reasons or seller details.
+const publicFields = {
+  name: 1,
+  thumbnailUrl: 1,
+  categoryId: 1,
+  sellerId: 1,
+  pricePaisa: 1,
+  effectivePricePaisa: 1,
+  fileType: 1,
+  totalSales: 1,
+  averageRating: 1,
+  totalReviews: 1,
+  createdAt: 1,
+};
+
 export async function findPublicProducts(query: {
   search: string;
   category: string;
@@ -425,22 +440,7 @@ export async function findPublicProducts(query: {
             { $sort: publicSorts[query.sort] },
             { $skip: (query.page - 1) * query.limit },
             { $limit: query.limit },
-            {
-              // Public fields only: no storageKey, file name, reasons or seller details.
-              $project: {
-                name: 1,
-                thumbnailUrl: 1,
-                categoryId: 1,
-                sellerId: 1,
-                pricePaisa: 1,
-                effectivePricePaisa: 1,
-                fileType: 1,
-                totalSales: 1,
-                averageRating: 1,
-                totalReviews: 1,
-                createdAt: 1,
-              },
-            },
+            { $project: publicFields },
           ],
           total: [{ $count: "count" }],
         },
@@ -451,7 +451,17 @@ export async function findPublicProducts(query: {
   const rows = result?.products ?? [];
   const total = result?.total[0]?.count ?? 0;
 
-  // Seller names/photos and category names: one query each for the whole page.
+  return {
+    products: await toPublicProducts(rows),
+    total,
+    page: query.page,
+    limit: query.limit,
+    totalPages: Math.max(1, Math.ceil(total / query.limit)),
+  };
+}
+
+// Adds seller names/photos and category names: one query each for the whole list.
+async function toPublicProducts(rows: PublicProductRow[]) {
   const sellerIds = [...new Set(rows.map((row) => row.sellerId))]
     .filter((id) => ObjectId.isValid(id))
     .map((id) => new ObjectId(id));
@@ -464,7 +474,7 @@ export async function findPublicProducts(query: {
   const sellerById = new Map(sellers.map((seller) => [seller._id.toString(), seller]));
   const categoryById = new Map(categories.map((category) => [category._id.toString(), category]));
 
-  const products = rows.map((row) => {
+  return rows.map((row) => {
     const seller = sellerById.get(row.sellerId);
     const category = categoryById.get(row.categoryId.toString());
     return {
@@ -486,14 +496,156 @@ export async function findPublicProducts(query: {
       createdAt: row.createdAt,
     };
   });
+}
 
-  return {
-    products,
-    total,
-    page: query.page,
-    limit: query.limit,
-    totalPages: Math.max(1, Math.ceil(total / query.limit)),
+// ---- AI product search (POST /ai/recommend) ----
+
+/** What a buyer likes, learned from purchases and searches. It is only used for ranking. */
+export type BuyerPreferences = {
+  ownedIds: ObjectId[];
+  categoryIds: ObjectId[];
+  fileTypes: ProductFileType[];
+  /** Lowest and highest price they paid, in paisa. */
+  priceRange?: [number, number];
+  /** The words they search for most, with how often. */
+  words: { word: string; count: number }[];
+};
+
+// How well a product matches one word. The best place counts: name or tag 3, category or short
+// description 2, full description 1. So a product that matches more of the words comes first.
+// "\\b" matches the start of a word, and the plural "s" is ignored ("icons" finds "icon").
+export function wordPoints(word: string, categories: Category[]) {
+  const regex = wordPattern(word);
+  const isIn = (input: unknown) => ({ $regexMatch: { input, regex, options: "i" } });
+  const tagsText = {
+    $reduce: { input: "$tags", initialValue: "", in: { $concat: ["$$value", " ", "$$this"] } },
   };
+  const categoryIds = categories
+    .filter((category) => new RegExp(regex, "i").test(category.name))
+    .map((category) => category._id);
+  return {
+    $switch: {
+      branches: [
+        { case: { $or: [isIn("$name"), isIn(tagsText)] }, then: 3 },
+        { case: { $or: [{ $in: ["$categoryId", categoryIds] }, isIn("$shortDescription")] }, then: 2 },
+        { case: isIn("$fullDescription"), then: 1 },
+      ],
+      default: 0,
+    },
+  };
+}
+
+function wordPattern(word: string) {
+  return "\\b" + escapeRegex(word.length > 3 ? word.replace(/s$/, "") : word);
+}
+
+// Points for the buyer's habits: a category they bought or searched 4, file type 1, usual price 1.
+export function tastePoints(preferences?: BuyerPreferences) {
+  if (!preferences) return { $literal: 0 };
+  const { categoryIds, fileTypes, priceRange } = preferences;
+  return {
+    $add: [
+      { $cond: [{ $in: ["$categoryId", categoryIds] }, 4, 0] },
+      { $cond: [{ $in: ["$fileType", fileTypes] }, 1, 0] },
+      priceRange
+        ? {
+            $cond: [
+              {
+                $and: [
+                  { $gte: ["$effectivePricePaisa", priceRange[0]] },
+                  { $lte: ["$effectivePricePaisa", priceRange[1]] },
+                ],
+              },
+              1,
+              0,
+            ],
+          }
+        : 0,
+    ],
+  };
+}
+
+export type MatchingProduct = Awaited<ReturnType<typeof findMatchingProducts>>[number];
+
+// Finds the best approved products for a description. Unlike findPublicProducts, which looks for the
+// whole search text, this compares word by word and puts the best matches first.
+export async function findMatchingProducts(
+  query: {
+    keyword: string;
+    category: string;
+    minPricePaisa?: number;
+    maxPricePaisa?: number;
+    minRating?: number;
+    fileType?: ProductFileType;
+    sort?: PublicProductSort;
+    limit: number;
+  },
+  preferences?: BuyerPreferences
+) {
+  const categories = await categoryCollection.find({ isActive: true }).toArray();
+
+  const filter: Filter<Product> = { status: "approved" };
+  if (query.category) {
+    const category = categories.find((item) => item.slug === query.category);
+    filter.categoryId = { $in: category ? [category._id] : [] };
+  }
+  if (query.minRating) filter.averageRating = { $gte: query.minRating };
+  if (query.fileType) filter.fileType = query.fileType;
+
+  const price: Record<string, number> = {};
+  if (query.minPricePaisa !== undefined) price.$gte = query.minPricePaisa;
+  if (query.maxPricePaisa !== undefined) price.$lte = query.maxPricePaisa;
+
+  const words = query.keyword.toLowerCase().split(/[\s,/]+/).filter(Boolean).slice(0, 6);
+  // A creator's name works too: sellers are users, so they are looked up first.
+  const sellers = words.length
+    ? await userCollection
+        .find(
+          { role: "seller", name: new RegExp(words.map(wordPattern).join("|"), "i") },
+          { projection: { _id: 1 } }
+        )
+        .limit(500)
+        .toArray()
+    : [];
+  const sellerIds = sellers.map((seller) => seller._id.toString());
+
+  const rows = await productCollection
+    .aggregate<PublicProductRow & Pick<Product, "shortDescription" | "tags"> & { bySeller: boolean }>([
+      { $match: filter },
+      { $addFields: { effectivePricePaisa: effectivePrice } },
+      { $match: Object.keys(price).length ? { effectivePricePaisa: price } : {} },
+      {
+        $addFields: {
+          bySeller: { $in: ["$sellerId", sellerIds] },
+          // Products the buyer already owns stay findable, but come after equal matches.
+          owned: { $in: ["$_id", preferences?.ownedIds ?? []] },
+          taste: tastePoints(preferences),
+          relevance: { $add: [0, ...words.map((word) => wordPoints(word, categories))] },
+        },
+      },
+      { $addFields: { relevance: { $add: ["$relevance", { $cond: ["$bySeller", 3, 0] }] } } },
+      // Without a category the words decide what matches; inside a category they only rank.
+      { $match: words.length && !query.category ? { relevance: { $gt: 0 } } : {} },
+      {
+        $sort: {
+          relevance: -1,
+          ...(query.sort
+            ? publicSorts[query.sort]
+            : { owned: 1, taste: -1, averageRating: -1, totalSales: -1, _id: -1 }),
+        },
+      },
+      { $limit: query.limit },
+      { $project: { ...publicFields, shortDescription: 1, tags: 1, bySeller: 1 } },
+    ])
+    .toArray();
+
+  const products = await toPublicProducts(rows);
+  return products.map((product, index) => ({
+    ...product,
+    shortDescription: rows[index].shortDescription,
+    tags: rows[index].tags,
+    bySeller: rows[index].bySeller,
+  }));
 }
 
 // ---- Public product details (GET /products/:id) ----

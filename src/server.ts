@@ -6,6 +6,7 @@ import { ensureDownloadIndexes } from "./modules/download/download.types.ts";
 import { ensureOrderIndexes } from "./modules/order/order.model.ts";
 import { ensurePaymentIndexes } from "./modules/payment/payment.model.ts";
 import { ensureProductIndexes } from "./modules/product/product.model.ts";
+import { ensureSearchIndexes } from "./modules/recommendation/search.model.ts";
 import { ensureReviewIndexes } from "./modules/review/review.types.ts";
 import { ensureSellerIndexes } from "./modules/seller/seller.model.ts";
 import { ensureUserIndexes } from "./modules/user/user.model.ts";
@@ -22,6 +23,7 @@ async function startServer() {
   await ensurePaymentIndexes();
   await ensureReviewIndexes();
   await ensureDownloadIndexes();
+  await ensureSearchIndexes();
   await ensureUserIndexes();
   await ensureAdminGuard();
 
