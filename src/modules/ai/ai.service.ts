@@ -1,5 +1,5 @@
 import type { Interactions } from "@google/genai";
-import { gemini, geminiModel } from "../../config/gemini.ts";
+import { gemini, geminiFallbackModel, geminiModel } from "../../config/gemini.ts";
 import { hasSensitiveInfo } from "../../lib/sensitive.ts";
 import { listActiveCategories } from "../category/category.service.ts";
 import {
@@ -12,7 +12,7 @@ import { recommendInstructions, supportInstructions } from "./ai.context.ts";
 import { readSearchArguments, searchProductsTool, type ProductSearch } from "./ai.tools.ts";
 import { readSimpleSearch } from "./simple-search.ts";
 
-const TIMEOUT_MS = 30_000;
+const TIMEOUT_MS = 20_000;
 const MAX_SEARCHES = 3;
 const MAX_PRODUCTS = 6;
 
@@ -35,10 +35,10 @@ type GeminiRequest = {
 
 // Sends one request to Gemini. store: false = Google does not keep the conversation.
 // maxRetries is 0 because the SDK can wait very long between its own retries.
-function sendToGemini({ tool_choice, ...request }: GeminiRequest) {
+function sendToGemini(model: string, { tool_choice, ...request }: GeminiRequest) {
   return gemini.interactions.create(
     {
-      model: geminiModel,
+      model,
       store: false,
       ...request,
       generation_config: {
@@ -51,21 +51,24 @@ function sendToGemini({ tool_choice, ...request }: GeminiRequest) {
   );
 }
 
-// Sends the request, tries once more when Google is overloaded (503), and hides error details.
-async function askGemini(
-  request: GeminiRequest,
-  isRetry = false
-): ReturnType<typeof sendToGemini> {
+type GeminiReply = { interaction: Awaited<ReturnType<typeof sendToGemini>>; model: string };
+
+// Asks the main model. If that fails, the fallback model gets the same request.
+// The reply names the model that answered, so a second request can start with that one.
+async function askGemini(request: GeminiRequest, model = geminiModel): Promise<GeminiReply> {
   try {
-    return await sendToGemini(request);
+    return { interaction: await sendToGemini(model, request), model };
   } catch (error) {
     // Only the kind of error is logged: the full error can contain the request.
     const { name, status } = error as { name?: string; status?: number };
-    if (status === 503 && !isRetry) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      return askGemini(request, true);
-    }
-    console.error("Gemini request failed:", name, status ?? "no response");
+    const isFallback = model === geminiFallbackModel;
+    console.error(
+      `Gemini ${isFallback ? "fallback" : "main"} model failed:`,
+      name,
+      status ?? "no response"
+    );
+    if (geminiFallbackModel && !isFallback) return askGemini(request, geminiFallbackModel);
+
     if (status === 429) {
       throw new AiError(429, "The AI assistant has reached its limit for now. Please try again later.");
     }
@@ -76,7 +79,7 @@ async function askGemini(
 /* ---------- Help Center ---------- */
 
 export async function answerQuestion(message: string) {
-  const interaction = await askGemini({
+  const { interaction } = await askGemini({
     system_instruction: supportInstructions,
     input: message,
   });
@@ -195,7 +198,7 @@ async function searchWithAi(message: string, buyerId?: string, preferences?: Buy
   const history: Interactions.Step[] = [
     { type: "user_input", content: [{ type: "text", text: message }] },
   ];
-  const first = await askGemini({
+  const { interaction: first, model } = await askGemini({
     system_instruction: recommendInstructions,
     input: history,
     tools,
@@ -250,13 +253,16 @@ async function searchWithAi(message: string, buyerId?: string, preferences?: Buy
   //    this one request is sent again. tool_choice "none" makes this the last call: no loop.
   let choice: Recommendation;
   try {
-    const second = await askGemini({
-      system_instruction: recommendInstructions,
-      input: [...history, ...first.steps, ...results],
-      tools,
-      tool_choice: "none",
-      response_format: recommendationFormat([...found.keys()]),
-    });
+    const { interaction: second } = await askGemini(
+      {
+        system_instruction: recommendInstructions,
+        input: [...history, ...first.steps, ...results],
+        tools,
+        tool_choice: "none",
+        response_format: recommendationFormat([...found.keys()]),
+      },
+      model
+    );
     choice = readRecommendation(second.output_text);
   } catch {
     return withoutAi([...found.values()], message);

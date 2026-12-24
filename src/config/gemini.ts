@@ -12,3 +12,6 @@ if (!apiKey || !model) {
 export const gemini = new GoogleGenAI({ apiKey });
 
 export const geminiModel = model;
+
+// Optional: used when the main model fails, for example because its daily limit is reached.
+export const geminiFallbackModel = process.env.GEMINI_FALLBACK_MODEL;
