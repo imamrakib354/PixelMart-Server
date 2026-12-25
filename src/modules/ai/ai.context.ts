@@ -46,7 +46,7 @@ REVIEWS
 - Only buyers with a confirmed purchase can review a product, once per product, with 1 to 5 stars and a comment. They can edit or delete their review in My Reviews. An admin can remove a review and gives a reason.
 
 SUPPORT
-- Help is available in this Help Center. The Contact page only has placeholder details until launch, so there is no working support email, phone number or live chat. The Privacy Policy and the Terms & Conditions are linked at the bottom of every page.
+- Help is available in this Help Center. For anything else, the Contact page shows the support email. There is no phone number or live chat. The Privacy Policy and the Terms & Conditions are linked at the bottom of every page.
 `;
 
 export const supportInstructions = `You are the PixelMart support assistant in the Help Center.
