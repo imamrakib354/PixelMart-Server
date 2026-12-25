@@ -8,6 +8,9 @@
 
 [build.environment]
   NODE_VERSION = "24"
+  # Both hold the public website address, also written in the README. Netlify marks it as a secret and
+  # would stop the build. All real secrets are still checked.
+  SECRETS_SCAN_OMIT_KEYS = "BETTER_AUTH_URL,CLIENT_HOST_URL"
 
 [functions]
   directory = "netlify/functions"
