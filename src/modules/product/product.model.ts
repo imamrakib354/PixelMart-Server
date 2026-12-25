@@ -32,6 +32,8 @@ export interface Product {
   rejectionReason?: string;
   /** Written by an admin when archiving; removed when the product is approved or rejected. */
   archiveReason?: string;
+  /** Saved when the seller archives, so unarchiving can put the product back as it was. */
+  statusBeforeArchive?: ProductStatus;
   totalSales: number;
   averageRating: number;
   totalReviews: number;

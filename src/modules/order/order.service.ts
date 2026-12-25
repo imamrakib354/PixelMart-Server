@@ -13,7 +13,7 @@ import {
   type OrderQuery,
 } from "./order.query.ts";
 
-const MAX_ITEMS = 20;
+export const MAX_ITEMS = 20;
 
 // An expected checkout problem together with the HTTP status to send.
 export class CheckoutError extends Error {

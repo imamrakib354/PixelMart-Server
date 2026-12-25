@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { ObjectId, type Filter } from "mongodb";
 import { productBucket, supabase } from "../../config/supabase.ts";
 import { escapeRegex, pageInfo } from "../../lib/query.ts";
+import { cartCollection } from "../cart/cart.model.ts";
 import { categoryCollection, type Category } from "../category/category.model.ts";
+import { orderCollection } from "../order/order.model.ts";
 import { userCollection } from "../user/user.model.ts";
 import {
   productCollection,
@@ -136,63 +138,76 @@ export type ProductInput = {
   fileName: string;
 };
 
-// Removes an uploaded file that failed the checks so it does not stay in the bucket.
+// Removes a file that no product uses, so it does not stay in the bucket.
 async function removeStoredFile(storageKey: string) {
   const { error } = await supabase.storage.from(productBucket).remove([storageKey]);
-  if (error) console.error("Could not remove a rejected product file:", error.message);
+  if (error) console.error("Could not remove a product file:", error.message);
 }
 
-export async function createProduct(
+// Checks a file the seller just uploaded: it is theirs, it is not used yet, and its real size and
+// contents are allowed.
+async function checkProductFile(
   sellerId: string,
-  input: ProductInput
-): Promise<{ productId: string } | ServiceError> {
+  storageKey: string,
+  fileName: string
+): Promise<{ fileType: ProductFileType; fileSize: number } | ServiceError> {
   // The key must be one this seller was given: products/<sellerId>/<uuid>.<type>
   const keyPattern = new RegExp(
     `^products/${sellerId}/[0-9a-f-]{36}\\.(${PRODUCT_FILE_TYPES.join("|")})$`
   );
-  if (!keyPattern.test(input.storageKey)) {
+  if (!keyPattern.test(storageKey)) {
     return { status: 400, message: "Invalid product file." };
   }
-  const fileType = fileTypeFromName(input.storageKey)!;
-  if (fileTypeFromName(input.fileName) !== fileType) {
+  const fileType = fileTypeFromName(storageKey)!;
+  if (fileTypeFromName(fileName) !== fileType) {
     return { status: 400, message: "The file name does not match the uploaded file." };
   }
 
-  const category = await categoryCollection.findOne({
-    _id: input.categoryId,
-    isActive: true,
-  });
-  if (!category) {
-    return { status: 422, message: "Choose an active category." };
-  }
-
-  if (await productCollection.findOne({ storageKey: input.storageKey })) {
+  if (await productCollection.findOne({ storageKey })) {
     return { status: 409, message: "This file was already submitted." };
   }
 
   // Check the real stored object instead of trusting the browser: size, then contents.
   const { data: info, error } = await supabase.storage
     .from(productBucket)
-    .info(input.storageKey);
+    .info(storageKey);
   if (error || !info) {
     return { status: 422, message: "The product file was not uploaded." };
   }
   const fileSize = info.size ?? 0;
   if (fileSize <= 0 || fileSize > MAX_FILE_BYTES) {
-    await removeStoredFile(input.storageKey);
+    await removeStoredFile(storageKey);
     return { status: 422, message: "The product file must be between 1 byte and 50 MB." };
   }
-  const head = await readFileStart(input.storageKey);
+  const head = await readFileStart(storageKey);
   if (!head) {
     return { status: 502, message: "Could not check the uploaded file. Please try again." };
   }
   if (!matchesFileFormat(fileType, head)) {
-    await removeStoredFile(input.storageKey);
+    await removeStoredFile(storageKey);
     return {
       status: 422,
       message: `The file is not a real ${fileType.toUpperCase()} file. Choose the original file and try again.`,
     };
   }
+  return { fileType, fileSize };
+}
+
+function findActiveCategory(categoryId: ObjectId) {
+  return categoryCollection.findOne({ _id: categoryId, isActive: true });
+}
+
+export async function createProduct(
+  sellerId: string,
+  input: ProductInput
+): Promise<{ productId: string } | ServiceError> {
+  const category = await findActiveCategory(input.categoryId);
+  if (!category) {
+    return { status: 422, message: "Choose an active category." };
+  }
+
+  const file = await checkProductFile(sellerId, input.storageKey, input.fileName);
+  if ("message" in file) return file;
 
   const now = new Date();
   const product: Product = {
@@ -209,8 +224,8 @@ export async function createProduct(
     tags: input.tags,
     storageKey: input.storageKey,
     fileName: input.fileName,
-    fileType,
-    fileSize,
+    fileType: file.fileType,
+    fileSize: file.fileSize,
     status: "pending",
     totalSales: 0,
     averageRating: 0,
@@ -229,6 +244,127 @@ export async function createProduct(
     }
     throw err;
   }
+}
+
+// ---- A seller changes their own product. Each function returns nothing, or the error. ----
+
+const notFound: ServiceError = { status: 404, message: "Product not found." };
+
+// Saves the changes with $set. Every update goes back to pending, so an admin checks it again.
+export async function updateSellerProduct(
+  sellerId: string,
+  productId: string,
+  input: ProductInput
+): Promise<ServiceError | undefined> {
+  const _id = new ObjectId(productId);
+  const product = await productCollection.findOne({ _id, sellerId });
+  if (!product) return notFound;
+
+  if (!(await findActiveCategory(input.categoryId))) {
+    return { status: 422, message: "Choose an active category." };
+  }
+
+  const { storageKey, fileName, discountPricePaisa, ...details } = input;
+
+  // A new file is optional: without one the product keeps the file it has.
+  let newFile = {};
+  if (storageKey) {
+    const file = await checkProductFile(sellerId, storageKey, fileName);
+    if ("message" in file) return file;
+    newFile = { storageKey, fileName, ...file };
+  }
+
+  await productCollection.updateOne(
+    { _id, sellerId },
+    {
+      $set: {
+        ...details,
+        ...newFile,
+        ...(discountPricePaisa ? { discountPricePaisa } : {}),
+        status: "pending",
+        updatedAt: new Date(),
+      },
+      $unset: {
+        rejectionReason: "",
+        archiveReason: "",
+        ...(discountPricePaisa ? {} : { discountPricePaisa: "" }),
+      },
+    }
+  );
+
+  // The old file is not used by any product now.
+  if (storageKey) await removeStoredFile(product.storageKey);
+}
+
+// Hides a product from the marketplace. Buyers keep their downloads.
+export async function archiveSellerProduct(
+  sellerId: string,
+  productId: string
+): Promise<ServiceError | undefined> {
+  const _id = new ObjectId(productId);
+  const product = await productCollection.findOne({ _id, sellerId });
+  if (!product) return notFound;
+  if (product.status === "archived") {
+    return { status: 409, message: "This product is already archived." };
+  }
+
+  await productCollection.updateOne(
+    { _id, sellerId, status: product.status },
+    {
+      $set: {
+        status: "archived",
+        statusBeforeArchive: product.status,
+        updatedAt: new Date(),
+      },
+    }
+  );
+}
+
+// Puts an archived product back as it was: an approved one is live again at once. A product that
+// an admin archived (it has a reason) goes to pending, so an admin checks it first.
+export async function unarchiveSellerProduct(
+  sellerId: string,
+  productId: string
+): Promise<ServiceError | { newStatus: ProductStatus }> {
+  const _id = new ObjectId(productId);
+  const product = await productCollection.findOne({ _id, sellerId });
+  if (!product) return notFound;
+  if (product.status !== "archived") {
+    return { status: 409, message: "This product is not archived." };
+  }
+
+  const newStatus = product.archiveReason
+    ? "pending"
+    : (product.statusBeforeArchive ?? "pending");
+  await productCollection.updateOne(
+    { _id, sellerId, status: "archived" },
+    {
+      $set: { status: newStatus, updatedAt: new Date() },
+      $unset: { statusBeforeArchive: "", archiveReason: "" },
+    }
+  );
+  return { newStatus };
+}
+
+// Deletes a product and its file. A product with orders stays, because its buyers need it.
+export async function deleteSellerProduct(
+  sellerId: string,
+  productId: string
+): Promise<ServiceError | undefined> {
+  const _id = new ObjectId(productId);
+  const product = await productCollection.findOne({ _id, sellerId });
+  if (!product) return notFound;
+
+  if (await orderCollection.findOne({ "items.productId": _id })) {
+    return {
+      status: 409,
+      message: "This product has orders, so it cannot be deleted. Archive it instead.",
+    };
+  }
+
+  await productCollection.deleteOne({ _id, sellerId });
+  await cartCollection.deleteMany({ productId: _id });
+  await removeStoredFile(product.storageKey);
 }
 
 // ---- The seller's own products (GET /products/mine) ----
@@ -315,6 +451,14 @@ export async function findSellerProducts(
   const sellerProduct = (product: Product & { _id: ObjectId }) => ({
     id: product._id.toString(),
     name: product.name,
+    // The descriptions, images, tags and file name fill the edit form.
+    shortDescription: product.shortDescription,
+    fullDescription: product.fullDescription,
+    previewImages: product.previewImages,
+    tags: product.tags,
+    fileName: product.fileName,
+    fileSize: product.fileSize,
+    categoryId: product.categoryId.toString(),
     categoryName: categoryName.get(product.categoryId.toString()) ?? "Unknown category",
     thumbnailUrl: product.thumbnailUrl,
     pricePaisa: product.pricePaisa,
@@ -358,7 +502,7 @@ const publicSorts = {
 export type PublicProductSort = keyof typeof publicSorts;
 export const PUBLIC_SORTS = Object.keys(publicSorts) as PublicProductSort[];
 
-type PublicProductRow = Pick<
+export type PublicProductRow = Pick<
   Product,
   | "name"
   | "thumbnailUrl"
@@ -390,6 +534,8 @@ const publicFields = {
 export async function findPublicProducts(query: {
   search: string;
   category: string;
+  /** Only this seller's products ("" = all sellers). */
+  seller: string;
   minPricePaisa?: number;
   maxPricePaisa?: number;
   rating?: number;
@@ -421,6 +567,7 @@ export async function findPublicProducts(query: {
     // An unknown category matches nothing.
     filter.categoryId = { $in: category ? [category._id] : [] };
   }
+  if (query.seller) filter.sellerId = query.seller;
   if (query.rating) filter.averageRating = { $gte: query.rating };
   if (query.fileType) filter.fileType = query.fileType;
 
@@ -461,7 +608,7 @@ export async function findPublicProducts(query: {
 }
 
 // Adds seller names/photos and category names: one query each for the whole list.
-async function toPublicProducts(rows: PublicProductRow[]) {
+export async function toPublicProducts(rows: PublicProductRow[]) {
   const sellerIds = [...new Set(rows.map((row) => row.sellerId))]
     .filter((id) => ObjectId.isValid(id))
     .map((id) => new ObjectId(id));

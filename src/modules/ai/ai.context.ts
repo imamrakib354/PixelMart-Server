@@ -16,13 +16,13 @@ ACCOUNTS AND ROLES
 - A blocked account cannot sign in or use the dashboard.
 
 FINDING PRODUCTS
-- Everyone can browse Explore Products without an account: AI search, categories, price range, rating, file type and sorting. The AI search understands a description, a product name or a creator name.
+- Everyone can browse Explore Products without an account: AI search, keyword search, categories, price range, rating, file type and sorting. The AI search understands a description. The keyword search finds words in the name, description, tags or creator name.
 - Signed-in buyers see recommended products on the homepage, based on their purchases and what they searched for in the last 90 days.
 - A product page shows preview images, description, price, file type, file size and buyer reviews.
 
 BUYING AND PAYING
 - Steps: open a product, choose Buy now, sign in as a buyer, check the order, choose Stripe (card) or SSLCommerz, and pay on the payment company's own page.
-- The shopping cart is not available yet. Use Buy now for each product.
+- To buy several products together or later, a signed-in buyer chooses Add to cart. My Cart in the buyer dashboard shows them: tick the products to buy now and choose Checkout. The cart holds up to 20 products, and prices are always the current ones. Bought products leave the cart.
 - PixelMart checks every payment with the payment company. Only a confirmed payment completes the order and unlocks the files.
 - If a payment fails or is cancelled, nothing unlocks. The buyer can try again or choose the other payment method.
 - A buyer cannot buy the same product twice.
@@ -39,14 +39,14 @@ SELLING
 - After approval, open the seller dashboard and choose Add Product. A product needs a name, category, short and full description, a thumbnail, 1 to 6 preview images, 1 to 10 tags, a price from 10 to 100,000 BDT (discount price optional) and one product file.
 - Product file: ZIP, PDF, FIG, PSD or PPTX, at most 50 MB.
 - A new product is Pending until an admin approves it. Only approved products are public. For a rejected product the seller sees the admin's reason in My Products. Admins can archive a product, which hides it from the shop.
-- Sellers cannot edit, archive or delete a submitted product themselves yet.
+- Sellers view, edit, archive, unarchive and delete their own products in My Products. An edited product is Pending again until an admin approves it. A product that has orders cannot be deleted, only archived. Unarchive puts a product back as it was before; if an admin archived it, it goes to Pending first. To sell a rejected product, edit and resubmit it.
 - PixelMart keeps 10% of every sale and the seller earns 90%. Sales and Earnings in the seller dashboard show the amounts. Payouts are not automatic, and no payout schedule is published.
 
 REVIEWS
 - Only buyers with a confirmed purchase can review a product, once per product, with 1 to 5 stars and a comment. They can edit or delete their review in My Reviews. An admin can remove a review and gives a reason.
 
 SUPPORT
-- Help is available in this Help Center. Contact details are not published yet, so there is no support email, phone number or live chat.
+- Help is available in this Help Center. The Contact page only has placeholder details until launch, so there is no working support email, phone number or live chat. The Privacy Policy and the Terms & Conditions are linked at the bottom of every page.
 `;
 
 export const supportInstructions = `You are the PixelMart support assistant in the Help Center.

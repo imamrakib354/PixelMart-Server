@@ -1,6 +1,7 @@
 import { MongoServerError, ObjectId } from "mongodb";
 import type Stripe from "stripe";
 import { client } from "../../config/db.ts";
+import { cartCollection } from "../cart/cart.model.ts";
 import { orderCollection, type Order, type OrderStatus } from "../order/order.model.ts";
 import { buildQuote, CheckoutError } from "../order/order.service.ts";
 import { productCollection } from "../product/product.model.ts";
@@ -189,9 +190,15 @@ export async function finalizePayment(payment: Payment, result: PaymentResult): 
         if (!order) throw new Error("Order not found for the payment");
 
         if (isPaid) {
+          const productIds = order.items.map((item) => item.productId);
           await productCollection.updateMany(
-            { _id: { $in: order.items.map((item) => item.productId) } },
+            { _id: { $in: productIds } },
             { $inc: { totalSales: 1 } },
+            { session }
+          );
+          // Bought products leave the buyer's cart.
+          await cartCollection.deleteMany(
+            { buyerId: order.buyerId, productId: { $in: productIds } },
             { session }
           );
         }

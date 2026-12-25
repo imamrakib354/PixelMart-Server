@@ -192,6 +192,7 @@ function topCreators() {
       {
         $project: {
           _id: 0,
+          id: "$_id",
           name: "$seller.name",
           image: { $ifNull: ["$seller.image", null] },
           productCount: 1,

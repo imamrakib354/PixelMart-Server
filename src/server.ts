@@ -1,6 +1,7 @@
 import "dotenv/config";
 import app from "./app.ts";
 import { connectToMongoDB } from "./config/db.ts";
+import { ensureCartIndexes } from "./modules/cart/cart.model.ts";
 import { ensureCategoryIndexes } from "./modules/category/category.model.ts";
 import { ensureDownloadIndexes } from "./modules/download/download.types.ts";
 import { ensureOrderIndexes } from "./modules/order/order.model.ts";
@@ -19,6 +20,7 @@ async function startServer() {
   await ensureSellerIndexes();
   await ensureCategoryIndexes();
   await ensureProductIndexes();
+  await ensureCartIndexes();
   await ensureOrderIndexes();
   await ensurePaymentIndexes();
   await ensureReviewIndexes();

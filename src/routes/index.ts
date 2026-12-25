@@ -1,5 +1,6 @@
 import { Router } from "express";
 import aiRoutes from "../modules/ai/ai.routes.ts";
+import cartRoutes from "../modules/cart/cart.routes.ts";
 import categoryRoutes from "../modules/category/category.routes.ts";
 import dashboardRoutes from "../modules/dashboard/dashboard.routes.ts";
 import downloadRoutes from "../modules/download/download.routes.ts";
@@ -19,6 +20,7 @@ router.use(homeRoutes);
 router.use(sellerRoutes);
 router.use(categoryRoutes);
 router.use(productRoutes);
+router.use(cartRoutes);
 router.use(paymentRoutes);
 router.use(orderRoutes);
 router.use(userRoutes);

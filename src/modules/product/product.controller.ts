@@ -3,8 +3,10 @@ import { ObjectId } from "mongodb";
 import { oneOf, readPaging, readSearch, text } from "../../lib/query.ts";
 import type { ProductFileType } from "./product.model.ts";
 import {
+  archiveSellerProduct,
   createProduct,
   createUploadUrl,
+  deleteSellerProduct,
   fileTypeFromName,
   findPublicProduct,
   findPublicProducts,
@@ -15,6 +17,8 @@ import {
   PRODUCT_STATUSES,
   PUBLIC_SORTS,
   SELLER_SORTS,
+  unarchiveSellerProduct,
+  updateSellerProduct,
   type ProductInput,
   type PublicProductSort,
 } from "./product.service.ts";
@@ -68,7 +72,8 @@ export async function getUploadUrl(req: Request, res: Response) {
 }
 
 // Reads only the allowed fields; returns an error message when something is invalid.
-function readProductInput(body: unknown): ProductInput | string {
+// The product file is needed for a new product; an update without one keeps the current file.
+function readProductInput(body: unknown, fileRequired: boolean): ProductInput | string {
   const data = (body ?? {}) as Record<string, unknown>;
   const name = text(data.name);
   const shortDescription = text(data.shortDescription);
@@ -115,8 +120,8 @@ function readProductInput(body: unknown): ProductInput | string {
   ) {
     return "Discount price must be lower than the regular price.";
   }
-  if (!storageKey) return "Upload the product file.";
-  if (!fileName || fileName.length > 200) return "Invalid product file name.";
+  if (fileRequired && !storageKey) return "Upload the product file.";
+  if (storageKey && (!fileName || fileName.length > 200)) return "Invalid product file name.";
 
   return {
     categoryId: new ObjectId(text(data.categoryId)),
@@ -138,7 +143,7 @@ export async function addProduct(req: Request, res: Response) {
   try {
     const sellerId = req.user!.id;
 
-    const input = readProductInput(req.body);
+    const input = readProductInput(req.body, true);
     if (typeof input === "string") {
       return res.status(400).json({ message: input });
     }
@@ -154,6 +159,80 @@ export async function addProduct(req: Request, res: Response) {
   } catch (error) {
     console.error("Failed to create product:", error);
     return res.status(500).json({ message: "Could not submit the product." });
+  }
+}
+
+const isProductId = (id: string) => /^[0-9a-f]{24}$/i.test(id);
+
+// PATCH /products/:id: saves the seller's changes and sends the product back for approval.
+export async function updateMyProduct(req: Request, res: Response) {
+  try {
+    const id = String(req.params.id);
+    if (!isProductId(id)) return res.status(400).json({ message: "Invalid product id." });
+
+    const input = readProductInput(req.body, false);
+    if (typeof input === "string") {
+      return res.status(400).json({ message: input });
+    }
+
+    const error = await updateSellerProduct(req.user!.id, id, input);
+    if (error) return res.status(error.status).json({ message: error.message });
+    return res.json({ message: "Product updated. It is pending admin approval." });
+  } catch (error) {
+    console.error("Failed to update the product:", error);
+    return res.status(500).json({ message: "Could not update the product." });
+  }
+}
+
+// PATCH /products/:id/archive: hides the seller's product from the marketplace.
+export async function archiveMyProduct(req: Request, res: Response) {
+  try {
+    const id = String(req.params.id);
+    if (!isProductId(id)) return res.status(400).json({ message: "Invalid product id." });
+
+    const error = await archiveSellerProduct(req.user!.id, id);
+    if (error) return res.status(error.status).json({ message: error.message });
+    return res.json({ message: "Product archived." });
+  } catch (error) {
+    console.error("Failed to archive the product:", error);
+    return res.status(500).json({ message: "Could not archive the product." });
+  }
+}
+
+// PATCH /products/:id/unarchive: puts an archived product back.
+export async function unarchiveMyProduct(req: Request, res: Response) {
+  try {
+    const id = String(req.params.id);
+    if (!isProductId(id)) return res.status(400).json({ message: "Invalid product id." });
+
+    const result = await unarchiveSellerProduct(req.user!.id, id);
+    if ("message" in result) return res.status(result.status).json({ message: result.message });
+
+    const messages = {
+      approved: "Your product is live again.",
+      pending: "Your product is waiting for an admin's review.",
+      rejected: "Your product is back in Rejected. Edit and resubmit it to sell it.",
+      archived: "",
+    };
+    return res.json({ message: messages[result.newStatus] });
+  } catch (error) {
+    console.error("Failed to unarchive the product:", error);
+    return res.status(500).json({ message: "Could not unarchive the product." });
+  }
+}
+
+// DELETE /products/:id: only for products that nobody has ordered.
+export async function deleteMyProduct(req: Request, res: Response) {
+  try {
+    const id = String(req.params.id);
+    if (!isProductId(id)) return res.status(400).json({ message: "Invalid product id." });
+
+    const error = await deleteSellerProduct(req.user!.id, id);
+    if (error) return res.status(error.status).json({ message: error.message });
+    return res.json({ message: "Product deleted." });
+  } catch (error) {
+    console.error("Failed to delete the product:", error);
+    return res.status(500).json({ message: "Could not delete the product." });
   }
 }
 
@@ -202,6 +281,7 @@ export async function getProducts(req: Request, res: Response) {
     const query = req.query;
     const search = text(query.search).slice(0, 100);
     const category = text(query.category).toLowerCase();
+    const seller = text(query.seller);
     const fileTypeText = text(query.fileType).toLowerCase();
     const sortText = text(query.sort) || "newest";
     const ratingText = text(query.rating);
@@ -213,6 +293,9 @@ export async function getProducts(req: Request, res: Response) {
 
     if (category && !/^[a-z0-9-]{1,60}$/.test(category)) {
       return res.status(400).json({ message: "Invalid category." });
+    }
+    if (seller && !/^[0-9a-f]{24}$/i.test(seller)) {
+      return res.status(400).json({ message: "Invalid seller." });
     }
     if (minPricePaisa === null || maxPricePaisa === null) {
       return res
@@ -248,6 +331,7 @@ export async function getProducts(req: Request, res: Response) {
     const result = await findPublicProducts({
       search,
       category,
+      seller,
       minPricePaisa,
       maxPricePaisa,
       rating: rating || undefined,
@@ -267,7 +351,7 @@ export async function getProducts(req: Request, res: Response) {
 export async function getProduct(req: Request, res: Response) {
   try {
     const id = String(req.params.id);
-    const product = /^[0-9a-f]{24}$/i.test(id) ? await findPublicProduct(id) : null;
+    const product = isProductId(id) ? await findPublicProduct(id) : null;
     if (!product) {
       return res.status(404).json({ message: "Product not found." });
     }

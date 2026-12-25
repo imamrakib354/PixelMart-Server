@@ -1,6 +1,7 @@
 import { ObjectId, type ClientSession, type Filter, type UpdateFilter } from "mongodb";
 import { client, db } from "../../config/db.ts";
 import { productBucket, supabase } from "../../config/supabase.ts";
+import { cartCollection } from "../cart/cart.model.ts";
 import { categoryCollection, type Category } from "../category/category.model.ts";
 import { productCollection, type Product, type ProductStatus } from "../product/product.model.ts";
 import { sellerApplicationCollection } from "../seller/seller.model.ts";
@@ -579,6 +580,8 @@ export async function deleteProduct(productId: string) {
   if (result.deletedCount === 0) {
     throw new AdminActionError(409, "This product was just changed. Refresh and try again.");
   }
+
+  await cartCollection.deleteMany({ productId: _id });
 
   // The file goes after the record, so a failed removal never leaves a product without its file.
   const { error } = await supabase.storage.from(productBucket).remove([product.storageKey]);

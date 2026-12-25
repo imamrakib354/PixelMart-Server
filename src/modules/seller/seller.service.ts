@@ -1,4 +1,6 @@
-import type { AuthUser } from "../user/user.model.ts";
+import { ObjectId } from "mongodb";
+import { productCollection } from "../product/product.model.ts";
+import { userCollection, type AuthUser } from "../user/user.model.ts";
 import {
   sellerApplicationCollection,
   type SellerApplication,
@@ -57,4 +59,43 @@ export async function getMySellerApplication(userId: string) {
     { userId },
     { projection: { _id: 0, reviewedBy: 0 } }
   );
+}
+
+// An active seller's public profile. Their email and phone number are not included.
+export async function findPublicSeller(sellerId: string) {
+  const user = await userCollection.findOne(
+    { _id: new ObjectId(sellerId), role: "seller", banned: { $ne: true } },
+    { projection: { name: 1, image: 1 } }
+  );
+  if (!user) return null;
+
+  const [store, products] = await Promise.all([
+    sellerApplicationCollection.findOne({ userId: sellerId, status: "approved" }),
+    productCollection
+      .find(
+        { sellerId, status: "approved" },
+        { projection: { totalSales: 1, totalReviews: 1, averageRating: 1 } }
+      )
+      .toArray(),
+  ]);
+
+  const reviews = products.reduce((sum, product) => sum + product.totalReviews, 0);
+  const stars = products.reduce(
+    (sum, product) => sum + product.averageRating * product.totalReviews,
+    0
+  );
+
+  return {
+    id: sellerId,
+    name: user.name,
+    image: user.image ?? null,
+    storeName: store?.storeName ?? user.name,
+    about: store?.storeDescription ?? "",
+    portfolioUrl: store?.portfolioUrl ?? null,
+    sellerSince: store?.reviewedAt ?? null,
+    products: products.length,
+    sales: products.reduce((sum, product) => sum + product.totalSales, 0),
+    reviews,
+    rating: reviews > 0 ? stars / reviews : null,
+  };
 }
